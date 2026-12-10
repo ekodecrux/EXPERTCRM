@@ -75,25 +75,22 @@ export const PRESET_CREDENTIALS = [
 ];
 
 const LaptopDashboardShowcase = () => (
-  <div className="relative w-full max-w-[430px] select-none">
+  <div className="relative w-full max-w-[440px] select-none">
     {/* Soft ambient glow behind laptop */}
-    <div className="absolute -inset-4 bg-cyan-400/15 blur-2xl rounded-3xl pointer-events-none" />
+    <div className="absolute -inset-6 bg-cyan-300/20 blur-3xl rounded-3xl pointer-events-none" />
 
-    {/* Laptop Screen Frame */}
-    <div
-      className="relative rounded-t-2xl p-[7px] bg-gradient-to-b from-[#1e293b] via-[#0f172a] to-[#090d16] shadow-[0_24px_50px_rgba(2,12,38,0.65)] border border-white/20"
-      style={{ transform: 'perspective(1100px) rotateY(-6deg) rotateX(2deg)' }}
-    >
+    {/* Laptop Screen Frame (clean front-facing proportions matching reference) */}
+    <div className="relative rounded-t-2xl p-[8px] bg-gradient-to-b from-[#2b3648] via-[#111827] to-[#090d16] shadow-[0_24px_55px_rgba(2,12,42,0.55)] border border-white/25">
       {/* Webcam bezel dot */}
-      <div className="flex justify-center pb-1">
-        <span className="w-1.5 h-1.5 rounded-full bg-slate-600 border border-slate-500/40" />
+      <div className="flex justify-center pb-1.5">
+        <span className="w-1.5 h-1.5 rounded-full bg-slate-500/80 border border-slate-400/40" />
       </div>
 
       {/* Inner Display */}
-      <div className="rounded-lg overflow-hidden bg-[#f1f5f9] grid grid-cols-12 h-[225px] sm:h-[245px]">
-        {/* Dark Left Sidebar */}
-        <div className="col-span-3 bg-gradient-to-b from-[#0b2046] to-[#071530] text-slate-300 py-3 px-1.5 flex flex-col gap-1 border-r border-slate-800/80">
-          <div className="flex items-center gap-1.5 px-2 py-1.5 rounded-md bg-[#1173f2] text-white font-semibold text-[9px] shadow-sm">
+      <div className="rounded-md overflow-hidden bg-[#f4f7fb] grid grid-cols-12 h-[228px] sm:h-[248px]">
+        {/* Dark Navy Left Sidebar */}
+        <div className="col-span-3 bg-gradient-to-b from-[#071c42] to-[#04112b] text-slate-300 py-3 px-2 flex flex-col gap-1 border-r border-slate-800/80">
+          <div className="flex items-center gap-1.5 px-2 py-1.5 rounded-md bg-[#0b74f0] text-white font-semibold text-[9px] shadow-sm">
             <Home className="w-2.5 h-2.5 shrink-0" />
             <span className="truncate">Dashboard</span>
           </div>
@@ -106,9 +103,9 @@ const LaptopDashboardShowcase = () => (
           ].map(({ icon: Icon, label }) => (
             <div
               key={label}
-              className="flex items-center gap-1.5 px-2 py-1.5 rounded-md text-slate-300/85 text-[9px] font-medium"
+              className="flex items-center gap-1.5 px-2 py-1.5 rounded-md text-slate-300/90 text-[9px] font-medium"
             >
-              <Icon className="w-2.5 h-2.5 shrink-0 text-sky-300/80" />
+              <Icon className="w-2.5 h-2.5 shrink-0 text-sky-300/85" />
               <span className="truncate">{label}</span>
             </div>
           ))}
@@ -120,33 +117,33 @@ const LaptopDashboardShowcase = () => (
           <div className="grid grid-cols-3 gap-2">
             {/* Total Clients */}
             <div className="rounded-lg p-2 bg-gradient-to-br from-[#2393f8] to-[#0a66e0] text-white shadow-sm">
-              <div className="w-4 h-4 rounded-full bg-white/20 flex items-center justify-center mb-1">
-                <User className="w-2.5 h-2.5 text-white" />
+              <div className="w-4 h-4 rounded-md bg-white/20 flex items-center justify-center mb-1">
+                <Users className="w-2.5 h-2.5 text-white" />
               </div>
-              <div className="text-[8px] text-white/85 font-medium leading-none">Total Clients</div>
-              <div className="text-[13px] font-extrabold tracking-tight mt-0.5 tabular-nums leading-tight">
+              <div className="text-[7.5px] text-white/90 font-medium leading-none">Total Clients</div>
+              <div className="text-[13px] font-extrabold tracking-tight mt-1 tabular-nums leading-tight">
                 1,250
               </div>
             </div>
 
             {/* Total Deals */}
             <div className="rounded-lg p-2 bg-gradient-to-br from-[#14b886] to-[#069468] text-white shadow-sm">
-              <div className="w-4 h-4 rounded-full bg-white/20 flex items-center justify-center mb-1">
+              <div className="w-4 h-4 rounded-md bg-white/20 flex items-center justify-center mb-1">
                 <TrendingUp className="w-2.5 h-2.5 text-white" />
               </div>
-              <div className="text-[8px] text-white/85 font-medium leading-none">Total Deals</div>
-              <div className="text-[13px] font-extrabold tracking-tight mt-0.5 tabular-nums leading-tight">
-                $85,750
+              <div className="text-[7.5px] text-white/90 font-medium leading-none">Total Deals</div>
+              <div className="text-[13px] font-extrabold tracking-tight mt-1 tabular-nums leading-tight">
+                $85,790
               </div>
             </div>
 
             {/* Conversion Rate */}
             <div className="rounded-lg p-2 bg-gradient-to-br from-[#8a5cf5] to-[#692be0] text-white shadow-sm">
-              <div className="w-4 h-4 rounded-full bg-white/20 flex items-center justify-center mb-1">
-                <Check className="w-2.5 h-2.5 text-white" />
+              <div className="w-4 h-4 rounded-md bg-white/20 flex items-center justify-center mb-1">
+                <PieChart className="w-2.5 h-2.5 text-white" />
               </div>
-              <div className="text-[8px] text-white/85 font-medium leading-none">Conversion Rate</div>
-              <div className="text-[13px] font-extrabold tracking-tight mt-0.5 tabular-nums leading-tight">
+              <div className="text-[7.5px] text-white/90 font-medium leading-none">Conversion Rate</div>
+              <div className="text-[13px] font-extrabold tracking-tight mt-1 tabular-nums leading-tight">
                 78%
               </div>
             </div>
@@ -156,26 +153,26 @@ const LaptopDashboardShowcase = () => (
           <div className="grid grid-cols-12 gap-2 flex-1 min-h-0">
             {/* Sales Overview Chart */}
             <div className="col-span-7 bg-white rounded-lg p-2 shadow-xs border border-slate-200/70 flex flex-col justify-between">
-              <div className="text-[9px] font-bold text-slate-800">Sales Overview</div>
+              <div className="text-[9px] font-bold text-[#082458]">Sales Overview</div>
               <div className="flex-1 flex items-center py-0.5">
                 <svg viewBox="0 0 180 76" className="w-full h-full overflow-visible">
                   <defs>
                     <linearGradient id="salesAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#1d8cf8" stopOpacity="0.28" />
+                      <stop offset="0%" stopColor="#1d8cf8" stopOpacity="0.24" />
                       <stop offset="100%" stopColor="#1d8cf8" stopOpacity="0.02" />
                     </linearGradient>
                   </defs>
                   {/* Grid lines */}
-                  <line x1="16" y1="12" x2="174" y2="12" stroke="#e2e8f0" strokeWidth="0.8" />
-                  <line x1="16" y1="32" x2="174" y2="32" stroke="#e2e8f0" strokeWidth="0.8" />
-                  <line x1="16" y1="52" x2="174" y2="52" stroke="#e2e8f0" strokeWidth="0.8" />
+                  <line x1="18" y1="14" x2="172" y2="14" stroke="#e2e8f0" strokeWidth="0.8" />
+                  <line x1="18" y1="33" x2="172" y2="33" stroke="#e2e8f0" strokeWidth="0.8" />
+                  <line x1="18" y1="52" x2="172" y2="52" stroke="#e2e8f0" strokeWidth="0.8" />
                   {/* Y axis labels */}
-                  <text x="2" y="14" fontSize="6" fill="#94a3b8">90</text>
-                  <text x="2" y="34" fontSize="6" fill="#94a3b8">60</text>
-                  <text x="2" y="54" fontSize="6" fill="#94a3b8">30</text>
+                  <text x="3" y="16" fontSize="6" fill="#94a3b8">40</text>
+                  <text x="3" y="35" fontSize="6" fill="#94a3b8">30</text>
+                  <text x="3" y="54" fontSize="6" fill="#94a3b8">20</text>
                   {/* Area */}
                   <path
-                    d="M22,50 L50,42 L78,34 L106,40 L134,27 L168,14 L168,60 L22,60 Z"
+                    d="M24,52 L56,43 L88,43 L122,31 L162,17 L162,59 L24,59 Z"
                     fill="url(#salesAreaGrad)"
                   />
                   {/* Line */}
@@ -185,52 +182,46 @@ const LaptopDashboardShowcase = () => (
                     strokeWidth="2"
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    points="22,50 50,42 78,34 106,40 134,27 168,14"
+                    points="24,52 56,43 88,43 122,31 162,17"
                   />
                   {/* Nodes */}
                   {[
-                    [22, 50],
-                    [50, 42],
-                    [78, 34],
-                    [106, 40],
-                    [134, 27],
-                    [168, 14]
+                    [24, 52],
+                    [56, 43],
+                    [88, 43],
+                    [122, 31],
+                    [162, 17]
                   ].map(([cx, cy], idx) => (
-                    <circle key={idx} cx={cx} cy={cy} r="2.6" fill="#0b74f0" stroke="#ffffff" strokeWidth="1" />
+                    <circle key={idx} cx={cx} cy={cy} r="2.5" fill="#0b74f0" stroke="#ffffff" strokeWidth="1" />
                   ))}
                   {/* X labels */}
-                  <text x="16" y="70" fontSize="6.5" fill="#64748b">Jan</text>
-                  <text x="43" y="70" fontSize="6.5" fill="#64748b">Feb</text>
-                  <text x="71" y="70" fontSize="6.5" fill="#64748b">Mar</text>
-                  <text x="99" y="70" fontSize="6.5" fill="#64748b">Apr</text>
-                  <text x="127" y="70" fontSize="6.5" fill="#64748b">May</text>
-                  <text x="159" y="70" fontSize="6.5" fill="#64748b">Jun</text>
+                  <text x="19" y="70" fontSize="6.5" fill="#64748b">Jan</text>
+                  <text x="51" y="70" fontSize="6.5" fill="#64748b">Feb</text>
+                  <text x="83" y="70" fontSize="6.5" fill="#64748b">Mar</text>
+                  <text x="116" y="70" fontSize="6.5" fill="#64748b">Apr</text>
+                  <text x="154" y="70" fontSize="6.5" fill="#64748b">May</text>
                 </svg>
               </div>
             </div>
 
             {/* Lead Sources Donut Chart */}
             <div className="col-span-5 bg-white rounded-lg p-2 shadow-xs border border-slate-200/70 flex flex-col justify-between">
-              <div className="text-[9px] font-bold text-slate-800">Lead Sources</div>
+              <div className="text-[9px] font-bold text-[#082458]">Lead Sources</div>
               <div className="flex justify-center py-0.5">
                 <svg viewBox="0 0 64 64" className="w-12 h-12">
                   <circle cx="32" cy="32" r="20" fill="none" stroke="#e2e8f0" strokeWidth="11" />
-                  {/* Blue segment */}
                   <circle
                     cx="32" cy="32" r="20" fill="none" stroke="#1d8cf8" strokeWidth="11"
                     strokeDasharray="44 126" strokeDashoffset="0" transform="rotate(-90 32 32)"
                   />
-                  {/* Green segment */}
                   <circle
                     cx="32" cy="32" r="20" fill="none" stroke="#10b981" strokeWidth="11"
                     strokeDasharray="34 126" strokeDashoffset="-44" transform="rotate(-90 32 32)"
                   />
-                  {/* Amber segment */}
                   <circle
                     cx="32" cy="32" r="20" fill="none" stroke="#f59e0b" strokeWidth="11"
                     strokeDasharray="28 126" strokeDashoffset="-78" transform="rotate(-90 32 32)"
                   />
-                  {/* Rose/Purple segment */}
                   <circle
                     cx="32" cy="32" r="20" fill="none" stroke="#ef4444" strokeWidth="11"
                     strokeDasharray="20 126" strokeDashoffset="-106" transform="rotate(-90 32 32)"
@@ -258,12 +249,12 @@ const LaptopDashboardShowcase = () => (
     </div>
 
     {/* Laptop Metallic Base Deck */}
-    <div
-      className="h-3.5 mx-[-14px] rounded-b-xl bg-gradient-to-b from-[#cbd5e1] via-[#94a3b8] to-[#475569] shadow-[0_14px_30px_rgba(2,10,30,0.65)] relative flex justify-center"
-      style={{ transform: 'perspective(1100px) rotateY(-4deg)' }}
-    >
+    <div className="h-3.5 mx-[-18px] rounded-b-xl bg-gradient-to-b from-[#e2e8f0] via-[#94a3b8] to-[#475569] shadow-[0_14px_30px_rgba(2,10,30,0.45)] relative flex justify-center">
       <div className="w-16 h-1 rounded-b-md bg-slate-600/70" />
     </div>
+
+    {/* Subtle glassy surface reflection under laptop */}
+    <div className="h-6 mx-3 mt-0.5 bg-gradient-to-b from-white/18 to-transparent rounded-b-xl blur-[2px] pointer-events-none" />
   </div>
 );
 
@@ -418,78 +409,117 @@ export default function Login({ onLoginSuccess }: LoginProps) {
   return (
     <div
       id="login-module-container"
-      className="min-h-screen w-full relative overflow-hidden flex items-center justify-center font-sans bg-[#041845]"
+      className="min-h-screen w-full relative overflow-hidden flex items-center justify-center font-sans bg-[#032372]"
     >
-      {/* ==================== ATMOSPHERIC BACKGROUND LAYERS ==================== */}
-      {/* Deep navy-to-bright sunlit glass office gradient */}
+      {/* ==================== VIBRANT LAYERED WAVE BACKGROUND ==================== */}
+      {/* Base deep royal-to-electric cyan-blue gradient */}
       <div
         className="absolute inset-0 pointer-events-none"
         style={{
           background:
-            'radial-gradient(circle at 68% 35%, rgba(164, 214, 255, 0.72) 0%, rgba(56, 132, 232, 0.55) 36%, rgba(8, 37, 98, 0.94) 76%, #031338 100%)'
+            'radial-gradient(circle at 52% 22%, #35c3ff 0%, #0d7ef5 34%, #043aa8 68%, #021a66 100%)'
         }}
       />
 
-      {/* Subtle blurred architectural office window frames in center-right */}
-      <div className="absolute inset-0 pointer-events-none opacity-35 overflow-hidden">
-        <div className="absolute top-0 left-[46%] w-2 h-[75%] bg-slate-900/40 blur-[2px]" />
-        <div className="absolute top-0 left-[61%] w-2 h-[75%] bg-slate-900/35 blur-[2px]" />
-        <div className="absolute top-[28%] left-[38%] right-[12%] h-2 bg-slate-900/30 blur-[2px]" />
-        <div className="absolute bottom-0 left-0 right-0 h-[26%] bg-gradient-to-t from-[#031338]/90 via-[#0b2b6b]/60 to-transparent" />
-      </div>
-
-      {/* Top-left curved wave ribbon SVG */}
+      {/* Top sweeping deep blue ribbon */}
       <svg
-        viewBox="0 0 520 260"
-        className="absolute top-0 left-0 w-[300px] sm:w-[440px] pointer-events-none select-none"
+        viewBox="0 0 1440 360"
+        className="absolute top-0 left-0 w-full h-[220px] sm:h-[280px] pointer-events-none select-none"
         preserveAspectRatio="none"
       >
         <defs>
-          <linearGradient id="topLeftWave" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#1e88ff" stopOpacity="0.92" />
-            <stop offset="100%" stopColor="#083a9b" stopOpacity="0.15" />
+          <linearGradient id="topBlueWave1" x1="0" y1="0" x2="1" y2="0.4">
+            <stop offset="0%" stopColor="#0546c8" stopOpacity="0.95" />
+            <stop offset="55%" stopColor="#128bff" stopOpacity="0.6" />
+            <stop offset="100%" stopColor="#38bdf8" stopOpacity="0" />
+          </linearGradient>
+          <linearGradient id="topBlueWave2" x1="0" y1="0" x2="1" y2="0.6">
+            <stop offset="0%" stopColor="#021e6c" stopOpacity="0.96" />
+            <stop offset="48%" stopColor="#095fe0" stopOpacity="0.45" />
+            <stop offset="100%" stopColor="#0b74f0" stopOpacity="0" />
           </linearGradient>
         </defs>
-        <path d="M0,0 L390,0 C250,42 125,105 0,210 Z" fill="url(#topLeftWave)" />
-        <path d="M0,0 L260,0 C165,36 85,84 0,152 Z" fill="#0d6efd" fillOpacity="0.45" />
+        <path d="M0,0 L1440,0 L1440,85 C1060,20 560,115 0,255 Z" fill="url(#topBlueWave1)" />
+        <path d="M0,0 L880,0 C550,30 270,95 0,210 Z" fill="url(#topBlueWave2)" />
       </svg>
 
-      {/* Bottom-right vibrant blue sweeping curve SVG */}
+      {/* Right warm sunset orange-amber-crimson sweeping wave */}
       <svg
-        viewBox="0 0 1200 220"
-        className="absolute bottom-0 right-0 w-full max-w-[1200px] h-[110px] sm:h-[160px] pointer-events-none select-none"
+        viewBox="0 0 640 900"
+        className="absolute top-0 right-0 h-full w-[280px] sm:w-[480px] lg:w-[620px] pointer-events-none select-none"
         preserveAspectRatio="none"
       >
         <defs>
-          <linearGradient id="bottomRightWave" x1="0" y1="1" x2="1" y2="0">
-            <stop offset="0%" stopColor="#0a58ca" stopOpacity="0" />
-            <stop offset="45%" stopColor="#0b6ef6" stopOpacity="0.72" />
-            <stop offset="100%" stopColor="#004fc9" stopOpacity="0.96" />
+          <linearGradient id="rightWarmWave" x1="0.1" y1="0" x2="0.95" y2="0.95">
+            <stop offset="0%" stopColor="#fbbf24" stopOpacity="0.96" />
+            <stop offset="42%" stopColor="#f97316" stopOpacity="0.95" />
+            <stop offset="78%" stopColor="#ef4444" stopOpacity="0.95" />
+            <stop offset="100%" stopColor="#b91c1c" stopOpacity="0.92" />
+          </linearGradient>
+          <linearGradient id="rightWarmSoft" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#fde047" stopOpacity="0.88" />
+            <stop offset="55%" stopColor="#fb923c" stopOpacity="0.55" />
+            <stop offset="100%" stopColor="#ef4444" stopOpacity="0" />
           </linearGradient>
         </defs>
+        <path d="M370,0 L640,0 L640,900 L420,900 C490,620 455,280 370,0 Z" fill="url(#rightWarmSoft)" />
+        <path d="M475,0 L640,0 L640,900 L505,900 C565,610 535,285 475,0 Z" fill="url(#rightWarmWave)" />
+      </svg>
+
+      {/* Bottom layered flame-orange + luminous cyan-blue ribbon waves */}
+      <svg
+        viewBox="0 0 1440 300"
+        className="absolute bottom-0 left-0 right-0 w-full h-[170px] sm:h-[240px] pointer-events-none select-none"
+        preserveAspectRatio="none"
+      >
+        <defs>
+          <linearGradient id="bottomWarmWave" x1="0" y1="1" x2="1" y2="0.1">
+            <stop offset="0%" stopColor="#dc2626" stopOpacity="0.98" />
+            <stop offset="32%" stopColor="#f97316" stopOpacity="0.95" />
+            <stop offset="68%" stopColor="#fbbf24" stopOpacity="0.9" />
+            <stop offset="100%" stopColor="#38bdf8" stopOpacity="0" />
+          </linearGradient>
+          <linearGradient id="bottomCyanRibbon" x1="0" y1="0.8" x2="1" y2="0.2">
+            <stop offset="0%" stopColor="#0284c7" stopOpacity="0.2" />
+            <stop offset="40%" stopColor="#38d9ff" stopOpacity="0.85" />
+            <stop offset="72%" stopColor="#0ea5e9" stopOpacity="0.95" />
+            <stop offset="100%" stopColor="#0252d6" stopOpacity="0.98" />
+          </linearGradient>
+          <linearGradient id="bottomDeepBlue" x1="0.2" y1="1" x2="1" y2="0">
+            <stop offset="0%" stopColor="#0759e8" stopOpacity="0.92" />
+            <stop offset="65%" stopColor="#0437a6" stopOpacity="0.96" />
+            <stop offset="100%" stopColor="#022074" stopOpacity="0.98" />
+          </linearGradient>
+        </defs>
+        {/* Left warm orange-red-yellow sweep */}
         <path
-          d="M140,220 C480,195 830,135 1200,35 L1200,220 Z"
-          fill="url(#bottomRightWave)"
+          d="M0,130 C260,185 600,245 1040,285 L1040,300 L0,300 Z"
+          fill="url(#bottomWarmWave)"
         />
+        {/* Glowing cyan edge curve across bottom */}
         <path
-          d="M360,220 C680,188 960,140 1200,88 L1200,220 Z"
-          fill="#0ea5e9"
-          fillOpacity="0.24"
+          d="M0,198 C340,268 820,255 1440,145 L1440,300 L0,300 Z"
+          fill="url(#bottomCyanRibbon)"
+        />
+        {/* Deep cobalt lower-right curve */}
+        <path
+          d="M260,300 C660,285 1060,238 1440,175 L1440,300 Z"
+          fill="url(#bottomDeepBlue)"
         />
       </svg>
 
       {/* ==================== MAIN TWO-COLUMN STAGE ==================== */}
-      <div className="relative z-10 w-full max-w-[1260px] mx-auto px-5 sm:px-8 lg:px-10 py-14 lg:py-8 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+      <div className="relative z-10 w-full max-w-[1280px] mx-auto px-5 sm:px-8 lg:px-10 py-12 lg:py-8 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
         {/* ==================== LEFT HERO SHOWCASE ==================== */}
         <div className="lg:col-span-7 flex flex-col justify-between text-white space-y-6 lg:space-y-7">
           {/* Top Brand Headline */}
-          <div className="space-y-1.5 text-center lg:text-left lg:pl-4">
-            <h1 className="text-4xl sm:text-5xl xl:text-[56px] font-extrabold tracking-tight leading-none">
+          <div className="space-y-1.5 text-center lg:text-left lg:pl-16">
+            <h1 className="text-4xl sm:text-5xl xl:text-[58px] font-extrabold tracking-tight leading-none drop-shadow-[0_3px_14px_rgba(2,16,58,0.35)]">
               <span className="text-white">Expert </span>
               <span className="text-[#16c2ff]">CRM</span>
             </h1>
 
-            <div className="inline-flex flex-col items-center lg:items-center pt-1">
+            <div className="inline-flex flex-col items-center pt-1">
               <p className="text-base sm:text-xl italic font-light tracking-wide text-white/95 flex items-center gap-2.5 sm:gap-3.5">
                 <span>Manage</span>
                 <span className="w-1.5 h-1.5 rounded-full bg-[#16c2ff] inline-block" />
@@ -498,7 +528,7 @@ export default function Login({ onLoginSuccess }: LoginProps) {
                 <span>Succeed</span>
               </p>
               {/* Glowing cyan light streak */}
-              <div className="mt-2 h-[2px] w-56 sm:w-72 bg-gradient-to-r from-transparent via-[#22d3ee] to-transparent shadow-[0_0_14px_rgba(34,211,238,0.85)]" />
+              <div className="mt-2 h-[2px] w-56 sm:w-72 bg-gradient-to-r from-transparent via-[#38e0ff] to-transparent shadow-[0_0_16px_rgba(56,224,255,0.9)]" />
             </div>
           </div>
 
@@ -506,19 +536,16 @@ export default function Login({ onLoginSuccess }: LoginProps) {
           <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
             {/* Value Prop & 4 Feature Items */}
             <div className="md:col-span-5 space-y-5">
-              <h2 className="text-2xl sm:text-[27px] font-bold leading-[1.18] tracking-tight text-white">
+              <h2 className="text-2xl sm:text-[28px] font-bold leading-[1.16] tracking-tight text-white drop-shadow-[0_2px_10px_rgba(2,16,58,0.28)]">
                 Your Business.
                 <br />
                 Our <span className="text-[#16c2ff]">CRM</span> Power.
               </h2>
 
-              <div className="relative space-y-3.5 pl-1">
-                {/* Vertical cyan hairline divider between icon circles and labels */}
-                <div className="absolute left-[42px] top-2 bottom-2 w-px bg-cyan-300/45 pointer-events-none" />
-
+              <div className="space-y-3.5">
                 {featureHighlights.map(({ icon: Icon, label }) => (
-                  <div key={label} className="flex items-center gap-5 relative">
-                    <div className="w-9 h-9 rounded-full bg-white/95 text-[#0844a4] flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(3,18,56,0.35)]">
+                  <div key={label} className="flex items-center gap-3.5">
+                    <div className="w-9 h-9 rounded-full bg-white text-[#073a92] flex items-center justify-center shrink-0 shadow-[0_6px_16px_rgba(3,18,56,0.32)]">
                       <Icon className="w-4 h-4 stroke-[2.2]" />
                     </div>
                     <span className="text-[13px] sm:text-sm font-medium text-white/95 leading-snug">
@@ -536,10 +563,10 @@ export default function Login({ onLoginSuccess }: LoginProps) {
           </div>
 
           {/* Bottom-Left Handwritten Script Tagline */}
-          <div className="pt-1 hidden sm:block lg:pl-2">
+          <div className="pt-1 hidden sm:block lg:pl-6">
             <div className="inline-block -rotate-2">
               <p
-                className="text-2xl sm:text-[30px] text-white/95 leading-[1.02] tracking-wide"
+                className="text-2xl sm:text-[31px] text-white/95 leading-[1.02] tracking-wide drop-shadow-[0_2px_8px_rgba(2,16,58,0.35)]"
                 style={{ fontFamily: 'var(--font-script)' }}
               >
                 Smarter CRM.
@@ -550,7 +577,7 @@ export default function Login({ onLoginSuccess }: LoginProps) {
                 <path
                   d="M2,13 Q95,2 206,5"
                   fill="none"
-                  stroke="#18c4ff"
+                  stroke="#38e0ff"
                   strokeWidth="2.5"
                   strokeLinecap="round"
                 />
@@ -561,14 +588,14 @@ export default function Login({ onLoginSuccess }: LoginProps) {
 
         {/* ==================== RIGHT FLOATING WHITE LOGIN CARD ==================== */}
         <div className="lg:col-span-5 flex justify-center lg:justify-end">
-          <div className="w-full max-w-[420px] bg-white rounded-[26px] shadow-[0_28px_75px_rgba(3,16,52,0.48)] px-6 py-8 sm:px-9 sm:py-10 text-slate-900 relative">
+          <div className="w-full max-w-[420px] bg-white rounded-[28px] shadow-[0_28px_70px_rgba(3,16,52,0.42)] px-6 py-8 sm:px-9 sm:py-10 text-slate-900 relative">
             {/* Card Brand Wordmark */}
             <div className="text-center">
               <div className="text-3xl sm:text-[36px] font-extrabold tracking-tight leading-none">
                 <span className="text-[#082458]">Expert </span>
                 <span className="text-[#0b74f0]">CRM</span>
               </div>
-              <div className="mt-4 h-[1.5px] w-full bg-gradient-to-r from-[#38bdf8]/25 via-[#0b74f0]/70 to-[#38bdf8]/25" />
+              <div className="mt-4 h-[1.5px] w-full bg-gradient-to-r from-[#38bdf8]/20 via-[#0b74f0]/60 to-[#38bdf8]/20" />
             </div>
 
             {/* Login Prompt Header */}
@@ -642,7 +669,7 @@ export default function Login({ onLoginSuccess }: LoginProps) {
                     type="checkbox"
                     checked={rememberMe}
                     onChange={(e) => setRememberMe(e.target.checked)}
-                    className="w-4 h-4 rounded border-slate-300 text-[#0b74f0] focus:ring-[#0b74f0] cursor-pointer"
+                    className="w-4 h-4 rounded border-slate-300 accent-[#0b74f0] cursor-pointer"
                   />
                   <span className="font-medium text-[#082458]">Remember Me</span>
                 </label>
@@ -664,7 +691,7 @@ export default function Login({ onLoginSuccess }: LoginProps) {
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="w-full mt-2 py-3.5 px-5 rounded-xl bg-gradient-to-r from-[#0b78f4] to-[#005be0] hover:from-[#0768d8] hover:to-[#004ec4] active:scale-[0.99] disabled:opacity-65 text-white font-bold text-base shadow-[0_10px_24px_rgba(11,116,240,0.34)] transition flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+                className="w-full mt-2 py-3.5 px-5 rounded-xl bg-gradient-to-r from-[#0d7cf8] to-[#005be0] hover:from-[#0768d8] hover:to-[#004ec4] active:scale-[0.99] disabled:opacity-65 text-white font-bold text-base shadow-[0_10px_24px_rgba(11,116,240,0.34)] transition flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
               >
                 {isSubmitting ? (
                   <>
@@ -751,6 +778,7 @@ export default function Login({ onLoginSuccess }: LoginProps) {
                     <img
                       src={forgotStatus.presetMatch.avatar}
                       alt={forgotStatus.presetMatch.name}
+                      referrerPolicy="no-referrer"
                       className="w-9 h-9 rounded-full border border-slate-200 object-cover"
                     />
                     <div>
