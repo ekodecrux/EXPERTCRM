@@ -135,9 +135,14 @@ export interface Employee {
   id: string;
   name: string;
   role: string;
+  roleId?: string;
+  accessRole?: AccessRole;
   department: string;
   gradeId?: string;
   gradeName?: string;
+  salaryOverride?: boolean;
+  individualAdjustment?: number;
+  individualAdjustmentReason?: string;
   attendance: 'Present' | 'Absent' | 'On Leave';
   salary: number;
   allowance: number;
@@ -145,6 +150,19 @@ export interface Employee {
   netPay: number;
   paidStatus: 'Paid' | 'Unpaid';
   payoutDate?: string;
+}
+
+export interface DepartmentRole {
+  id: string;
+  name: string;
+  code: string;
+  departmentId: string;
+  defaultGradeId?: string;
+  description?: string;
+  responsibilities: string[];
+  permissions: AccessControl['permissions'];
+  status: 'Active' | 'Inactive';
+  createdAt: string;
 }
 
 export interface Department {
@@ -382,6 +400,8 @@ export interface MonthlyPayrollReport {
   absenceDeduction: number;
   unpaidLeaveDeduction: number;
   lateDeduction: number;
+  individualAdjustment?: number;
+  individualAdjustmentReason?: string;
   salaryAdjustment: number;
   adjustmentReason: string;
   adjustedGross: number;

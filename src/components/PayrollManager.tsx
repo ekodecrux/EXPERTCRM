@@ -11,6 +11,7 @@ import {
   BiometricAttendanceRules,
   BiometricPunchLog,
   Department,
+  DepartmentRole,
   Employee,
   EmployeeBiometricMapping,
   EmployeeSalaryAdjustment,
@@ -22,6 +23,7 @@ import { INITIAL_EMPLOYEES } from '../initialData';
 import { getTenantStorageKey } from '../utils/tenantStorage';
 import BiometricAttendancePanel from './BiometricAttendancePanel';
 import DepartmentGradeManager from './DepartmentGradeManager';
+import SalaryAllocationRolePanel from './SalaryAllocationRolePanel';
 import {
   DEFAULT_ATTENDANCE_RULES,
   MONTHS_LIST,
@@ -33,9 +35,12 @@ import {
 } from '../utils/biometricPayroll';
 import {
   DEFAULT_DEPARTMENTS,
+  DEFAULT_DEPARTMENT_ROLES,
   DEFAULT_SALARY_GRADES,
+  PERMISSION_META,
   calculateGradeSalaryBreakdown,
   resolveGradeForEmployee,
+  resolveRoleForEmployee,
 } from '../utils/salaryStructure';
 
 interface PayrollManagerProps {
@@ -48,7 +53,7 @@ interface PayrollManagerProps {
 }
 
 // Inner Tab structure
-type HRTab = 'roster' | 'departments_grades' | 'attendance_leaves' | 'biometric_sync' | 'payroll_calc' | 'expenses' | 'performance';
+type HRTab = 'roster' | 'departments_grades' | 'allocation_roles' | 'attendance_leaves' | 'biometric_sync' | 'payroll_calc' | 'expenses' | 'performance';
 
 // Static / Durable storage interfaces
 interface LeaveRequest {
@@ -240,6 +245,8 @@ export default function PayrollManager({
   const zkAdjustmentsKey = getTenantStorageKey('crm_zk_adjustments', tenantScope);
   const departmentsKey = getTenantStorageKey('crm_hr_departments', tenantScope);
   const salaryGradesKey = getTenantStorageKey('crm_hr_grades', tenantScope);
+  const deptRolesKey = getTenantStorageKey('crm_hr_dept_roles', tenantScope);
+  const securityRoleMapsKey = getTenantStorageKey('crm_security_role_maps', tenantScope);
 
   const safeParse = <T,>(raw: string | null, fallback: T): T => {
     if (!raw) return fallback;
@@ -321,6 +328,9 @@ export default function PayrollManager({
   const [salaryGrades, setSalaryGrades] = useState<SalaryGrade[]>(() =>
     safeParse<SalaryGrade[]>(localStorage.getItem(salaryGradesKey), DEFAULT_SALARY_GRADES)
   );
+  const [departmentRoles, setDepartmentRoles] = useState<DepartmentRole[]>(() =>
+    safeParse<DepartmentRole[]>(localStorage.getItem(deptRolesKey), DEFAULT_DEPARTMENT_ROLES)
+  );
 
   // Global Config for PF, ESI & Tax
   const [epfRate, setEpfRate] = useState<number>(12); // EPF rate: default 12% of basic
@@ -332,18 +342,24 @@ export default function PayrollManager({
   // 1. Employee Creation Form
   const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState('');
+  const [newRoleId, setNewRoleId] = useState<string>('');
   const [newDept, setNewDept] = useState(() => departments[0]?.name || 'Sales & Growth');
   const [newGradeId, setNewGradeId] = useState<string>(() => salaryGrades[2]?.id || salaryGrades[0]?.id || '');
   const [newSalary, setNewSalary] = useState(() => String(salaryGrades[2]?.defaultSalary || 90000));
   const [newAllowance, setNewAllowance] = useState(() => String(salaryGrades[2]?.defaultAllowance || 6000));
+  const [newIndivAdj, setNewIndivAdj] = useState<string>('0');
+  const [newIndivAdjReason, setNewIndivAdjReason] = useState<string>('');
 
   // 2. Employee Edit Form
   const [editName, setEditName] = useState('');
   const [editRole, setEditRole] = useState('');
+  const [editRoleId, setEditRoleId] = useState<string>('');
   const [editDept, setEditDept] = useState('Sales & Growth');
   const [editGradeId, setEditGradeId] = useState<string>('');
   const [editSalary, setEditSalary] = useState(0);
   const [editAllowance, setEditAllowance] = useState(0);
+  const [editIndivAdj, setEditIndivAdj] = useState<number>(0);
+  const [editIndivAdjReason, setEditIndivAdjReason] = useState<string>('');
 
   // 3. Leave Request Form
   const [leaveType, setLeaveType] = useState<LeaveRequest['leaveType']>('Casual Leave');
@@ -385,6 +401,24 @@ export default function PayrollManager({
   useEffect(() => {
     localStorage.setItem(salaryGradesKey, JSON.stringify(salaryGrades));
   }, [salaryGrades, salaryGradesKey]);
+
+  useEffect(() => {
+    localStorage.setItem(deptRolesKey, JSON.stringify(departmentRoles));
+    // Mirror non-Super-Admin department role permissions into tenant-scoped security maps
+    try {
+      const existingRaw = localStorage.getItem(securityRoleMapsKey);
+      const existing = existingRaw ? JSON.parse(existingRaw) : {};
+      const nextMaps = { ...existing };
+      for (const r of departmentRoles) {
+        if (r.name && r.name !== 'Super Admin') {
+          nextMaps[r.name] = { ...r.permissions };
+        }
+      }
+      localStorage.setItem(securityRoleMapsKey, JSON.stringify(nextMaps));
+    } catch {
+      // ignore storage errors
+    }
+  }, [departmentRoles, deptRolesKey, securityRoleMapsKey]);
 
   useEffect(() => {
     localStorage.setItem(zkDevicesKey, JSON.stringify(zkDevices));
@@ -589,6 +623,15 @@ export default function PayrollManager({
     [departments, salaryGrades]
   );
 
+  const getAvailableRolesForDept = useCallback(
+    (deptName: string) => {
+      const dept = departments.find((d) => d.name === deptName);
+      if (!dept) return departmentRoles.filter((r) => r.status === 'Active');
+      return departmentRoles.filter((r) => r.status === 'Active' && r.departmentId === dept.id);
+    },
+    [departments, departmentRoles]
+  );
+
   const reportByEmpId = useMemo(() => {
     const map = new Map<string, MonthlyPayrollReport>();
     for (const r of monthlyPayrollReports) map.set(r.employeeId, r);
@@ -611,14 +654,18 @@ export default function PayrollManager({
   // Sync Edit form values when modal opens or selected employee changes
   useEffect(() => {
     if (selectedEmp) {
+      const resolvedRole = resolveRoleForEmployee(selectedEmp, departmentRoles, departments);
       setEditName(selectedEmp.name);
       setEditRole(selectedEmp.role);
+      setEditRoleId(resolvedRole?.id || selectedEmp.roleId || '');
       setEditDept(selectedEmp.department);
       setEditGradeId(selectedEmp.gradeId || '');
       setEditSalary(selectedEmp.salary);
       setEditAllowance(selectedEmp.allowance);
+      setEditIndivAdj(Number(selectedEmp.individualAdjustment) || 0);
+      setEditIndivAdjReason(selectedEmp.individualAdjustmentReason || '');
     }
-  }, [selectedEmp, isEditEmpOpen]);
+  }, [selectedEmp, isEditEmpOpen, departmentRoles, departments]);
 
   // ----------------------------------------------------
   // Dynamic Calculations (Grade-Aware Basic, HRA, PF, ESI, TDS)
@@ -654,6 +701,7 @@ export default function PayrollManager({
   // Selected Employee computed numbers (powered by biometric + grade report when available)
   const selectedReport = selectedEmp ? reportByEmpId.get(selectedEmp.id) : undefined;
   const selectedEmpGrade = selectedEmp ? resolveGradeForEmployee(selectedEmp, salaryGrades) : undefined;
+  const selectedEmpRole = selectedEmp ? resolveRoleForEmployee(selectedEmp, departmentRoles, departments) : undefined;
   const selectBreakdown = selectedReport
     ? {
         basic: selectedReport.basic,
@@ -675,7 +723,8 @@ export default function PayrollManager({
     Number(newSalary) || 0,
     Number(newAllowance) || 0,
     newEmpSelectedGrade,
-    globalStatutory
+    globalStatutory,
+    Number(newIndivAdj) || 0
   );
 
   const editEmpSelectedGrade = salaryGrades.find((g) => g.id === editGradeId);
@@ -683,7 +732,8 @@ export default function PayrollManager({
     Number(editSalary) || 0,
     Number(editAllowance) || 0,
     editEmpSelectedGrade,
-    globalStatutory
+    globalStatutory,
+    Number(editIndivAdj) || 0
   );
 
   // Format Helper
@@ -843,15 +893,25 @@ export default function PayrollManager({
 
     const sal = Math.max(0, Number(newSalary) || 50000);
     const allow = Math.max(0, Number(newAllowance) || 0);
+    const indivAdj = Math.round(Number(newIndivAdj) || 0);
     const chosenGrade = salaryGrades.find((g) => g.id === newGradeId);
-    const breakdown = calculateGradeSalaryBreakdown(sal, allow, chosenGrade, globalStatutory);
+    const chosenRole = departmentRoles.find((r) => r.id === newRoleId);
+    const breakdown = calculateGradeSalaryBreakdown(sal, allow, chosenGrade, globalStatutory, indivAdj);
+    const isOverride = Boolean(
+      indivAdj !== 0 ||
+      (chosenGrade && (sal !== chosenGrade.defaultSalary || allow !== chosenGrade.defaultAllowance))
+    );
 
     onAddEmployee({
       name: newName,
-      role: newRole,
+      role: chosenRole?.name || newRole,
+      roleId: chosenRole?.id,
       department: newDept,
       gradeId: chosenGrade?.id,
       gradeName: chosenGrade?.name,
+      salaryOverride: isOverride,
+      individualAdjustment: indivAdj,
+      individualAdjustmentReason: newIndivAdjReason.trim() || undefined,
       attendance: 'Present',
       salary: sal,
       allowance: allow,
@@ -860,6 +920,9 @@ export default function PayrollManager({
 
     setNewName('');
     setNewRole('');
+    setNewRoleId('');
+    setNewIndivAdj('0');
+    setNewIndivAdjReason('');
     setNewSalary(String(chosenGrade?.defaultSalary || 90000));
     setNewAllowance(String(chosenGrade?.defaultAllowance || 6000));
     setIsNewEmpOpen(false);
@@ -874,16 +937,26 @@ export default function PayrollManager({
 
     const sal = Math.max(0, Number(editSalary) || 50000);
     const allow = Math.max(0, Number(editAllowance) || 0);
+    const indivAdj = Math.round(Number(editIndivAdj) || 0);
     const chosenGrade = salaryGrades.find((g) => g.id === editGradeId);
-    const breakdown = calculateGradeSalaryBreakdown(sal, allow, chosenGrade, globalStatutory);
+    const chosenRole = departmentRoles.find((r) => r.id === editRoleId);
+    const breakdown = calculateGradeSalaryBreakdown(sal, allow, chosenGrade, globalStatutory, indivAdj);
+    const isOverride = Boolean(
+      indivAdj !== 0 ||
+      (chosenGrade && (sal !== chosenGrade.defaultSalary || allow !== chosenGrade.defaultAllowance))
+    );
 
     onUpdateEmployee({
       ...selectedEmp,
       name: editName,
-      role: editRole,
+      role: editRole || chosenRole?.name || selectedEmp.role,
+      roleId: chosenRole?.id,
       department: editDept,
       gradeId: chosenGrade?.id,
       gradeName: chosenGrade?.name,
+      salaryOverride: isOverride,
+      individualAdjustment: indivAdj,
+      individualAdjustmentReason: editIndivAdjReason.trim() || undefined,
       salary: sal,
       allowance: allow,
       deduction: breakdown.totalDeductions,
@@ -891,7 +964,7 @@ export default function PayrollManager({
     });
 
     setIsEditEmpOpen(false);
-    triggerToast(`Employee profile & grade salary structure updated!`);
+    triggerToast(`Employee profile, role & salary allocation updated!`);
   };
 
   const handleRenameDepartmentAcrossEmployees = (oldName: string, newName: string) => {
@@ -1028,6 +1101,15 @@ export default function PayrollManager({
             }`}
           >
             <Layers className="w-3.5 h-3.5 text-[#0b74f0]" /> Depts & Grades ({salaryGrades.length})
+          </button>
+
+          <button 
+            onClick={() => setActiveTab('allocation_roles')}
+            className={`flex-1 sm:flex-none px-3.5 py-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+              activeTab === 'allocation_roles' ? 'bg-white text-[#082458] shadow-xxs' : 'text-slate-500 hover:text-[#082458]'
+            }`}
+          >
+            <Briefcase className="w-3.5 h-3.5 text-[#0b74f0]" /> Allocation & Roles ({departmentRoles.length})
           </button>
           
           <button 
@@ -1376,11 +1458,50 @@ export default function PayrollManager({
                     <span className="font-mono text-rose-500 font-extrabold">-{formatINR(selectedEmp.deduction)}</span>
                   </div>
 
+                  {(Number(selectedEmp.individualAdjustment) || 0) !== 0 && (
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Individual Adjustment</span>
+                      <span className={`font-mono font-extrabold ${(Number(selectedEmp.individualAdjustment) || 0) > 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                        {(Number(selectedEmp.individualAdjustment) || 0) > 0 ? '+' : ''}{formatINR(Number(selectedEmp.individualAdjustment) || 0)}
+                      </span>
+                    </div>
+                  )}
+
                   <div className="border-t border-slate-200 pt-2 flex justify-between items-center">
                     <span className="font-extrabold text-[#082458]">Net Estimated Pay</span>
                     <span className="font-mono font-black text-rose-600 text-sm">{formatINR(selectBreakdown.calculatedNet)}</span>
                   </div>
                 </div>
+
+                {selectedEmpRole && (
+                  <div className="bg-[#eef4fb]/70 border border-[#0b74f0]/20 rounded-xl p-3 space-y-2 text-[11px]">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[9.5px] font-black uppercase tracking-wider text-[#082458]">
+                        Role Permissions & Duties
+                      </span>
+                      <span className="text-[9.5px] font-mono font-bold text-[#0b74f0]">
+                        {selectedEmpRole.code}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {PERMISSION_META.filter((p) => selectedEmpRole.permissions[p.key]).map((p) => (
+                        <span
+                          key={p.key}
+                          className="px-1.5 py-0.5 rounded bg-white border border-[#0b74f0]/20 text-[9px] font-bold text-[#082458]"
+                        >
+                          {p.shortLabel}
+                        </span>
+                      ))}
+                    </div>
+                    {selectedEmpRole.responsibilities.length > 0 && (
+                      <ul className="space-y-0.5 text-[10px] text-slate-600 pt-0.5">
+                        {selectedEmpRole.responsibilities.slice(0, 2).map((d, idx) => (
+                          <li key={idx} className="truncate">• {d}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
 
                 {/* Subsystem quick actions */}
                 <div className="space-y-2">
@@ -1443,6 +1564,22 @@ export default function PayrollManager({
           onRenameDepartmentAcrossEmployees={handleRenameDepartmentAcrossEmployees}
           onUpdateGrades={setSalaryGrades}
           onApplyGradeToEmployees={handleApplyGradeToEmployees}
+          onToast={triggerToast}
+        />
+      )}
+
+      {/* ===================== TAB 1C: SALARY ALLOCATION & ROLE MANAGEMENT ===================== */}
+      {activeTab === 'allocation_roles' && (
+        <SalaryAllocationRolePanel
+          employees={employees}
+          departments={departments}
+          grades={salaryGrades}
+          roles={departmentRoles}
+          globalStatutory={globalStatutory}
+          isClientPortal={isScopedClient}
+          onUpdateEmployee={onUpdateEmployee}
+          onUpdateRoles={setDepartmentRoles}
+          onOpenDeptGradeTab={() => setActiveTab('departments_grades')}
           onToast={triggerToast}
         />
       )}
@@ -2334,6 +2471,10 @@ export default function PayrollManager({
                           setNewAllowance(String(avail[0].defaultAllowance));
                         }
                       }
+                      const availRoles = getAvailableRolesForDept(nextDept);
+                      if (newRoleId && !availRoles.some((r) => r.id === newRoleId)) {
+                        setNewRoleId('');
+                      }
                     }}
                   >
                     {activeDepartmentNames.map((deptName) => (
@@ -2341,6 +2482,51 @@ export default function PayrollManager({
                     ))}
                   </select>
                 </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider">Department Role</label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsNewEmpOpen(false);
+                        setActiveTab('allocation_roles');
+                      }}
+                      className="text-[9.5px] font-bold text-[#0b74f0] hover:underline cursor-pointer"
+                    >
+                      Manage Roles
+                    </button>
+                  </div>
+                  <select
+                    className="w-full border border-slate-205 rounded-lg p-2 text-xs bg-white font-semibold text-[#082458]"
+                    value={newRoleId}
+                    onChange={(e) => {
+                      const rid = e.target.value;
+                      setNewRoleId(rid);
+                      const pickedRole = departmentRoles.find((r) => r.id === rid);
+                      if (pickedRole) {
+                        setNewRole(pickedRole.name);
+                        if (pickedRole.defaultGradeId) {
+                          const g = salaryGrades.find((item) => item.id === pickedRole.defaultGradeId);
+                          if (g) {
+                            setNewGradeId(g.id);
+                            setNewSalary(String(g.defaultSalary));
+                            setNewAllowance(String(g.defaultAllowance));
+                          }
+                        }
+                      }
+                    }}
+                  >
+                    <option value="">Custom Designation</option>
+                    {getAvailableRolesForDept(newDept).map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name} ({Object.values(r.permissions).filter(Boolean).length}/9 perms)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider">Employee Grade / Scale</label>
@@ -2404,6 +2590,29 @@ export default function PayrollManager({
                     placeholder="e.g. 5000"
                     value={newAllowance}
                     onChange={(e) => setNewAllowance(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">Individual Salary Adj. (+/- INR)</label>
+                  <input
+                    type="number"
+                    className="w-full border border-slate-205 rounded-lg p-2 text-xs font-mono"
+                    placeholder="e.g. 5000 or -2000"
+                    value={newIndivAdj}
+                    onChange={(e) => setNewIndivAdj(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">Adjustment Reason (Optional)</label>
+                  <input
+                    type="text"
+                    className="w-full border border-slate-205 rounded-lg p-2 text-xs"
+                    placeholder="e.g. Joining bonus, special stipend"
+                    value={newIndivAdjReason}
+                    onChange={(e) => setNewIndivAdjReason(e.target.value)}
                   />
                 </div>
               </div>
@@ -2505,13 +2714,53 @@ export default function PayrollManager({
                   <select 
                     className="w-full border border-slate-205 rounded-lg p-2 text-xs bg-white"
                     value={editDept}
-                    onChange={(e) => setEditDept(e.target.value)}
+                    onChange={(e) => {
+                      const nextD = e.target.value;
+                      setEditDept(nextD);
+                      const availRoles = getAvailableRolesForDept(nextD);
+                      if (editRoleId && !availRoles.some((r) => r.id === editRoleId)) {
+                        setEditRoleId('');
+                      }
+                    }}
                   >
                     {activeDepartmentNames.map((deptName) => (
                       <option key={deptName} value={deptName}>{deptName}</option>
                     ))}
                   </select>
                 </div>
+                <div>
+                  <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">Department Role</label>
+                  <select
+                    className="w-full border border-slate-205 rounded-lg p-2 text-xs bg-white font-semibold text-[#082458]"
+                    value={editRoleId}
+                    onChange={(e) => {
+                      const rid = e.target.value;
+                      setEditRoleId(rid);
+                      const pickedRole = departmentRoles.find((r) => r.id === rid);
+                      if (pickedRole) {
+                        setEditRole(pickedRole.name);
+                        if (pickedRole.defaultGradeId && !editGradeId) {
+                          const g = salaryGrades.find((item) => item.id === pickedRole.defaultGradeId);
+                          if (g) {
+                            setEditGradeId(g.id);
+                            setEditSalary(g.defaultSalary);
+                            setEditAllowance(g.defaultAllowance);
+                          }
+                        }
+                      }
+                    }}
+                  >
+                    <option value="">Custom Designation</option>
+                    {getAvailableRolesForDept(editDept).map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name} ({Object.values(r.permissions).filter(Boolean).length}/9 perms)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider">Employee Grade / Scale</label>
@@ -2521,6 +2770,8 @@ export default function PayrollManager({
                         onClick={() => {
                           setEditSalary(editEmpSelectedGrade.defaultSalary);
                           setEditAllowance(editEmpSelectedGrade.defaultAllowance);
+                          setEditIndivAdj(0);
+                          setEditIndivAdjReason('');
                         }}
                         className="text-[9.5px] font-bold text-[#0b74f0] hover:underline cursor-pointer"
                       >
@@ -2531,7 +2782,15 @@ export default function PayrollManager({
                   <select
                     className="w-full border border-[#0b74f0]/40 rounded-lg p-2 text-xs bg-[#eef4fb]/50 font-bold text-[#082458]"
                     value={editGradeId}
-                    onChange={(e) => setEditGradeId(e.target.value)}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setEditGradeId(id);
+                      const g = salaryGrades.find((item) => item.id === id);
+                      if (g) {
+                        setEditSalary(g.defaultSalary);
+                        setEditAllowance(g.defaultAllowance);
+                      }
+                    }}
                   >
                     <option value="">Custom (No Grade Assigned)</option>
                     {getAvailableGradesForDept(editDept).map((g) => (
@@ -2540,6 +2799,15 @@ export default function PayrollManager({
                       </option>
                     ))}
                   </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">Individual Adj. (+/- INR)</label>
+                  <input
+                    type="number"
+                    className="w-full border border-slate-205 rounded-lg p-2 text-xs font-mono"
+                    value={editIndivAdj}
+                    onChange={(e) => setEditIndivAdj(Number(e.target.value))}
+                  />
                 </div>
               </div>
 
@@ -2561,7 +2829,7 @@ export default function PayrollManager({
                   )}
                 </div>
                 <div>
-                  <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">Reinsurance/Travel Allowance (Month-to-date)</label>
+                  <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">Monthly Allowance (INR)</label>
                   <input 
                     type="number" required min={0}
                     className="w-full border border-slate-205 rounded-lg p-2 text-xs font-mono"
@@ -2569,6 +2837,17 @@ export default function PayrollManager({
                     onChange={(e) => setEditAllowance(Number(e.target.value))}
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">Adjustment Reason (Optional)</label>
+                <input
+                  type="text"
+                  className="w-full border border-slate-205 rounded-lg p-2 text-xs"
+                  placeholder="Reason for individual salary override or adjustment..."
+                  value={editIndivAdjReason}
+                  onChange={(e) => setEditIndivAdjReason(e.target.value)}
+                />
               </div>
 
               <div className="bg-[#eef4fb] border border-[#0b74f0]/20 rounded-xl p-2.5 flex items-center justify-between text-xs">

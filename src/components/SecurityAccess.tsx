@@ -6,8 +6,9 @@ import {
   FileText, Download, Upload, Copy, Eye, Globe, Fingerprint, 
   Calendar, Clock, Search, Save, X, HardDrive, FileJson, Info, Plus, Sparkles
 } from 'lucide-react';
-import { AccessControl, AccessRole } from '../types';
+import { AccessControl, AccessRole, Department, DepartmentRole } from '../types';
 import { getTenantStorageKey } from '../utils/tenantStorage';
+import { DEFAULT_DEPARTMENTS, DEFAULT_DEPARTMENT_ROLES, PERMISSION_META } from '../utils/salaryStructure';
 
 interface SecurityAccessProps {
   accessControl: AccessControl;
@@ -220,6 +221,52 @@ export default function SecurityAccess({
   const visibleUsers = isClientPortal
     ? users.filter((u) => u.role !== 'Super Admin')
     : users;
+
+  // Read department-linked employee roles configured in Payroll & HR (strictly tenant-isolated)
+  const deptRolesSnapshot: DepartmentRole[] = (() => {
+    try {
+      const saved = localStorage.getItem(storageKey('crm_hr_dept_roles'));
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return isClientPortal
+            ? parsed.filter((r: DepartmentRole) => r.name !== 'Super Admin')
+            : parsed;
+        }
+      }
+    } catch {}
+    return DEFAULT_DEPARTMENT_ROLES;
+  })();
+
+  const departmentsSnapshot: Department[] = (() => {
+    try {
+      const saved = localStorage.getItem(storageKey('crm_hr_departments'));
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return DEFAULT_DEPARTMENTS;
+  })();
+
+  const handleSyncDeptRoleToMatrix = (deptRole: DepartmentRole) => {
+    if (isClientPortal && deptRole.name.toLowerCase().includes('super admin')) {
+      triggerToast('This role is not available in the client portal.');
+      return;
+    }
+    if (!rolesList.includes(deptRole.name)) {
+      setRolesList((prev) => [...prev, deptRole.name]);
+    }
+    setRoleMappings((prev) => ({
+      ...prev,
+      [deptRole.name]: { ...deptRole.permissions },
+    }));
+    addAuditLog(
+      `Synced department role "${deptRole.name}" permissions into Security Access Matrix`,
+      'security'
+    );
+    triggerToast(`Synced "${deptRole.name}" permissions to Access Matrix!`);
+  };
 
   const [generatorRoleName, setGeneratorRoleName] = useState('');
   const [generatorPrompt, setGeneratorPrompt] = useState('');
@@ -1262,6 +1309,56 @@ export default function SecurityAccess({
                   </span>
                 </div>
               </div>
+            </div>
+          </div>
+
+          {/* Department-Linked Roles from Payroll & HR */}
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xxs space-y-3">
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+              <div>
+                <h3 className="text-sm font-black text-[#082458] uppercase">
+                  Department-Linked Employee Roles ({deptRolesSnapshot.length})
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Roles linked to departments in Payroll &amp; HR Management. Sync any role into the Access Matrix below for impersonation and user assignment.
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {deptRolesSnapshot.map((dr) => {
+                const deptName = departmentsSnapshot.find((d) => d.id === dr.departmentId)?.name || 'Department';
+                const enabledCount = PERMISSION_META.filter((p) => dr.permissions[p.key]).length;
+                const alreadySynced = rolesList.includes(dr.name);
+                return (
+                  <div key={dr.id} className="bg-[#eef4fb]/50 border border-[#0b74f0]/20 rounded-xl p-3.5 flex flex-col justify-between gap-2.5">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-black text-[#082458]">{dr.name}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-[#041845] text-[#16c2ff] font-mono text-[9px] font-bold">
+                          {dr.code}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-bold text-[#0b74f0] block">
+                        Dept: {deptName} • {enabledCount}/9 Modules • {dr.responsibilities.length} Duties
+                      </span>
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {PERMISSION_META.filter((p) => dr.permissions[p.key]).map((p) => (
+                          <span key={p.key} className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[9px] font-bold text-slate-700">
+                            {p.shortLabel}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSyncDeptRoleToMatrix(dr)}
+                      className="w-full py-1.5 rounded-lg text-[10.5px] font-bold transition cursor-pointer bg-[#041845] hover:bg-[#082458] text-white"
+                    >
+                      {alreadySynced ? 'Re-sync to Access Matrix' : 'Add to Access Matrix'}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </div>
 

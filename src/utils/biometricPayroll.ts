@@ -497,13 +497,24 @@ export function computeMonthlyPayrollReports(
     const adjEntries = adjustments.filter(
       (a) => a.employeeId === emp.id && a.monthKey === monthKey
     );
-    const salaryAdjustment = Math.round(
+    const monthlyAdjAmount = Math.round(
       adjEntries.reduce((sum, a) => sum + (Number(a.amount) || 0), 0)
     );
-    const adjustmentReason = adjEntries
-      .map((a) => a.reason)
-      .filter(Boolean)
-      .join('; ');
+    const individualAdjustment = Math.round(Number(emp.individualAdjustment) || 0);
+    const individualAdjustmentReason = (emp.individualAdjustmentReason || '').trim();
+    const salaryAdjustment = monthlyAdjAmount + individualAdjustment;
+    const reasonParts: string[] = [];
+    if (individualAdjustment !== 0) {
+      reasonParts.push(
+        individualAdjustmentReason
+          ? `Recurring Allocation: ${individualAdjustmentReason}`
+          : 'Recurring Individual Adjustment'
+      );
+    }
+    adjEntries.forEach((a) => {
+      if (a.reason) reasonParts.push(a.reason);
+    });
+    const adjustmentReason = reasonParts.join('; ');
 
     const attendanceDeductions = absenceDeduction + unpaidLeaveDeduction + lateDeduction;
     const totalEarnings =
@@ -566,6 +577,8 @@ export function computeMonthlyPayrollReports(
       absenceDeduction,
       unpaidLeaveDeduction,
       lateDeduction,
+      individualAdjustment,
+      individualAdjustmentReason,
       salaryAdjustment,
       adjustmentReason,
       adjustedGross,
