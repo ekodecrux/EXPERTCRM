@@ -110,7 +110,12 @@ export default function PrintAndExportCenter({ isOpen, onClose, document, userEm
         const esi = emp.esi || 0;
         const tds = emp.tds || 0;
         const profTax = emp.profTax || 0;
-        const totalDeductions = emp.totalDeductions !== undefined ? emp.totalDeductions : (epf + esi + tds + profTax);
+        const overtimePay = emp.overtimePay || 0;
+        const absenceDeduction = emp.absenceDeduction || 0;
+        const unpaidLeaveDeduction = emp.unpaidLeaveDeduction || 0;
+        const lateDeduction = emp.lateDeduction || 0;
+        const salaryAdjustment = emp.salaryAdjustment || 0;
+        const totalDeductions = emp.totalDeductions !== undefined ? emp.totalDeductions : (epf + esi + tds + profTax + absenceDeduction + unpaidLeaveDeduction + lateDeduction);
         
         const netPay = emp.calculatedNet !== undefined ? emp.calculatedNet : emp.netPay;
         const cycle = `${emp.billingMonth || 'Current'} ${emp.billingYear || ''}`.trim() || 'Current';
@@ -118,20 +123,59 @@ export default function PrintAndExportCenter({ isOpen, onClose, document, userEm
         text += `Employee ID:          ${emp.employeeId || emp.id || 'N/A'}\n`;
         text += `Name:                 ${emp.name || 'N/A'}\n`;
         text += `Role / Dept:          ${emp.role || 'N/A'} - ${emp.department || 'N/A'}\n`;
+        if (emp.gradeCode || emp.gradeName) {
+          text += `Salary Grade:         ${emp.gradeCode ? `${emp.gradeCode} - ` : ''}${emp.gradeName || ''}\n`;
+        }
+        if (emp.biometricUserId) {
+          text += `Biometric PIN:        ${emp.biometricUserId}\n`;
+        }
         text += `Billing Cycle:        ${cycle}\n`;
+        if (emp.workingDays !== undefined) {
+          text += `--------------------------------------------------\n`;
+          text += `ATTENDANCE SUMMARY (ZKTeco Synced):\n`;
+          text += `  Working Days: ${emp.workingDays} | Present: ${emp.presentDays ?? 0} | Late: ${emp.lateDays ?? 0} | Half Day: ${emp.halfDays ?? 0}\n`;
+          text += `  Absent: ${emp.absentDays ?? 0} | Paid Lv: ${emp.paidLeaveDays ?? 0} | Unpaid Lv: ${emp.unpaidLeaveDays ?? 0} | OT Hrs: ${Number(emp.totalOvertimeHours || 0).toFixed(1)}\n`;
+        }
+        const customComps: { name: string; kind: string; amount: number }[] = Array.isArray(emp.customComponentsBreakdown)
+          ? emp.customComponentsBreakdown
+          : [];
         text += `--------------------------------------------------\n`;
         text += `COMPONENT EARNINGS:\n`;
-        text += `  Basic Salary (50% baseline):       INR ${basic?.toLocaleString('en-IN') || '0'}\n`;
-        text += `  House Rent allowance (HRA) (25%):  INR ${hra?.toLocaleString('en-IN') || '0'}\n`;
-        text += `  Special Allowance (25%):           INR ${specialAllowance?.toLocaleString('en-IN') || '0'}\n`;
+        text += `  Basic Salary:                      INR ${basic?.toLocaleString('en-IN') || '0'}\n`;
+        text += `  House Rent allowance (HRA):        INR ${hra?.toLocaleString('en-IN') || '0'}\n`;
+        text += `  Special Allowance:                 INR ${specialAllowance?.toLocaleString('en-IN') || '0'}\n`;
         text += `  Ground Expenses Allowances (+):    INR ${allowance?.toLocaleString('en-IN') || '0'}\n`;
+        for (const cc of customComps.filter((c) => c.kind !== 'deduction')) {
+          text += `  ${cc.name} (+): INR ${Number(cc.amount || 0).toLocaleString('en-IN')}\n`;
+        }
+        if (overtimePay > 0) {
+          text += `  Overtime Pay (${Number(emp.totalOvertimeHours || 0).toFixed(1)} hrs) (+):          INR ${overtimePay.toLocaleString('en-IN')}\n`;
+        }
+        if (salaryAdjustment > 0) {
+          text += `  Salary Adjustment / Bonus (+):     INR ${salaryAdjustment.toLocaleString('en-IN')}\n`;
+        }
         text += `  GROSS EARNINGS SUM:                INR ${grossEarnings?.toLocaleString('en-IN') || '0'}\n`;
         text += `--------------------------------------------------\n`;
-        text += `STATUTORY DEDUCTIONS:\n`;
-        text += `  Employee Provident Fund (12%):     INR -${epf?.toLocaleString('en-IN') || '0'}\n`;
-        text += `  Employee State Insurance (0.75%):  INR -${esi?.toLocaleString('en-IN') || '0'}\n`;
-        text += `  Tax Withheld / TDS (10%):          INR -${tds?.toLocaleString('en-IN') || '0'}\n`;
+        text += `STATUTORY & ATTENDANCE DEDUCTIONS:\n`;
+        text += `  Employee Provident Fund (${emp.epfRate ?? 12}%):     INR -${epf?.toLocaleString('en-IN') || '0'}\n`;
+        text += `  Employee State Insurance (${emp.esiRate ?? 0.75}%):  INR -${esi?.toLocaleString('en-IN') || '0'}\n`;
+        text += `  Tax Withheld / TDS (${emp.tdsRate ?? 10}%):          INR -${tds?.toLocaleString('en-IN') || '0'}\n`;
         text += `  Professional Tax (PT Rate):        INR -${profTax?.toLocaleString('en-IN') || '0'}\n`;
+        for (const cc of customComps.filter((c) => c.kind === 'deduction')) {
+          text += `  ${cc.name} (-): INR -${Number(cc.amount || 0).toLocaleString('en-IN')}\n`;
+        }
+        if (absenceDeduction > 0) {
+          text += `  Absence / Half-Day Deduction:      INR -${absenceDeduction.toLocaleString('en-IN')}\n`;
+        }
+        if (unpaidLeaveDeduction > 0) {
+          text += `  Unpaid Leave Deduction:            INR -${unpaidLeaveDeduction.toLocaleString('en-IN')}\n`;
+        }
+        if (lateDeduction > 0) {
+          text += `  Late Arrival Deduction:            INR -${lateDeduction.toLocaleString('en-IN')}\n`;
+        }
+        if (salaryAdjustment < 0) {
+          text += `  Salary Adjustment / Recovery:      INR ${salaryAdjustment.toLocaleString('en-IN')}\n`;
+        }
         text += `  GROSS DEDUCTIONS:                  INR -${totalDeductions?.toLocaleString('en-IN') || '0'}\n`;
         text += `--------------------------------------------------\n`;
         text += `NET SETTLED SALARY:                  INR ${netPay?.toLocaleString('en-IN') || '0'}\n`;
@@ -335,33 +379,66 @@ export default function PrintAndExportCenter({ isOpen, onClose, document, userEm
         const esi = emp.esi || 0;
         const tds = emp.tds || 0;
         const profTax = emp.profTax || 0;
-        const totalDeductions = emp.totalDeductions !== undefined ? emp.totalDeductions : (epf + esi + tds + profTax);
+        const esc = (v: unknown) =>
+          String(v ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+        const overtimePay = emp.overtimePay || 0;
+        const absenceDeduction = emp.absenceDeduction || 0;
+        const unpaidLeaveDeduction = emp.unpaidLeaveDeduction || 0;
+        const lateDeduction = emp.lateDeduction || 0;
+        const salaryAdjustment = emp.salaryAdjustment || 0;
+        const totalDeductions = emp.totalDeductions !== undefined ? emp.totalDeductions : (epf + esi + tds + profTax + absenceDeduction + unpaidLeaveDeduction + lateDeduction);
         
         const netPay = emp.calculatedNet !== undefined ? emp.calculatedNet : emp.netPay;
-        const cycle = `${emp.billingMonth || 'Current'} ${emp.billingYear || ''}`.trim() || 'Current';
+        const cycle = esc(`${emp.billingMonth || 'Current'} ${emp.billingYear || ''}`.trim() || 'Current');
+        const customComps: { name: string; kind: string; amount: number }[] = Array.isArray(emp.customComponentsBreakdown)
+          ? emp.customComponentsBreakdown
+          : [];
 
         html += `
-          <div style="text-align: center; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px; background: #f8fafc; margin-bottom: 20px;">
+          <div style="text-align: center; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px; background: #f8fafc; margin-bottom: 16px;">
             <h4 style="font-size: 14px; font-weight: 800; text-transform: uppercase; margin: 0; color: #0f172a;">Salary Statement Circular</h4>
             <div style="font-size: 11px; color: #64748b; font-weight: bold; margin-top: 4px;">Billing Cycle: ${cycle} • Issued securely via NACH API</div>
           </div>
 
-          <table style="width: 100%; border-collapse: collapse; border-bottom: 1px solid #e2e8f0; padding-bottom: 12px; margin-bottom: 20px;">
+          <table style="width: 100%; border-collapse: collapse; border-bottom: 1px solid #e2e8f0; padding-bottom: 12px; margin-bottom: 16px;">
             <tr>
               <td style="width: 50%; vertical-align: top; padding-right: 15px;">
                 <span style="font-size: 9px; font-weight: 800; text-transform: uppercase; color: #94a3b8; display: block; margin-bottom: 4px;">Recipient Worker Detail:</span>
-                <strong style="font-size: 14px; color: #0f172a; display: block;">${emp.name || 'N/A'}</strong>
-                <span style="font-size: 11px; color: #64748b; display: block; margin-top: 2px;">${emp.role || 'N/A'}</span>
-                <span style="font-size: 11px; color: #64748b; display: block;">Department: ${emp.department || 'N/A'}</span>
+                <strong style="font-size: 14px; color: #0f172a; display: block;">${esc(emp.name || 'N/A')}</strong>
+                <span style="font-size: 11px; color: #64748b; display: block; margin-top: 2px;">${esc(emp.role || 'N/A')}</span>
+                <span style="font-size: 11px; color: #64748b; display: block;">Department: ${esc(emp.department || 'N/A')}${emp.gradeCode ? ` • Grade: ${esc(emp.gradeCode)} (${esc(emp.gradeName || '')})` : ''}</span>
               </td>
               <td style="width: 50%; vertical-align: top; text-align: right; padding-left: 15px;">
                 <span style="font-size: 9px; font-weight: 800; text-transform: uppercase; color: #94a3b8; display: block; margin-bottom: 4px;">Payment Coordinates:</span>
-                <strong style="font-size: 11px; font-family: monospace; color: #0f172a; display: block; margin-top: 2px;">Reference ID: ${emp.employeeId || emp.id || 'N/A'}-CY9</strong>
+                <strong style="font-size: 11px; font-family: monospace; color: #0f172a; display: block; margin-top: 2px;">Reference ID: ${esc(emp.employeeId || emp.id || 'N/A')}-CY9</strong>
+                ${emp.biometricUserId ? `<span style="font-size: 10px; color: #475569; font-family: monospace; display: block;">Biometric PIN: ${esc(emp.biometricUserId)}</span>` : ''}
                 <span style="font-size: 11px; color: #64748b; display: block; margin-top: 2px;">Method: Instant IMPS NEFT Transfer</span>
-                <span style="font-size: 10px; font-weight: 900; color: #059669; text-transform: uppercase; display: block; margin-top: 4px;">Status: Reconciled & Paid</span>
+                <span style="font-size: 10px; font-weight: 900; color: #059669; text-transform: uppercase; display: block; margin-top: 4px;">Status: ${esc(emp.paidStatus || 'Reconciled & Paid')}</span>
               </td>
             </tr>
           </table>
+
+          ${emp.workingDays !== undefined ? `
+          <div style="background: #eef4fb; border: 1px solid #bfdbfe; border-radius: 10px; padding: 10px 12px; margin-bottom: 16px;">
+            <div style="font-size: 9px; font-weight: 900; text-transform: uppercase; color: #082458; margin-bottom: 6px;">Biometric Attendance Summary (ZKTeco Synced)</div>
+            <table style="width: 100%; border-collapse: collapse; text-align: center; font-size: 10px;">
+              <tr>
+                <td style="padding: 4px; background: #fff; border: 1px solid #dbeafe;"><strong>${esc(emp.workingDays)}</strong><br/><span style="color:#64748b;">Working</span></td>
+                <td style="padding: 4px; background: #fff; border: 1px solid #dbeafe; color:#047857;"><strong>${esc(emp.presentDays ?? 0)}</strong><br/><span style="color:#64748b;">Present</span></td>
+                <td style="padding: 4px; background: #fff; border: 1px solid #dbeafe; color:#b45309;"><strong>${esc(emp.lateDays ?? 0)}</strong><br/><span style="color:#64748b;">Late</span></td>
+                <td style="padding: 4px; background: #fff; border: 1px solid #dbeafe; color:#c2410c;"><strong>${esc(emp.halfDays ?? 0)}</strong><br/><span style="color:#64748b;">Half Day</span></td>
+                <td style="padding: 4px; background: #fff; border: 1px solid #dbeafe; color:#be123c;"><strong>${esc(emp.absentDays ?? 0)}</strong><br/><span style="color:#64748b;">Absent</span></td>
+                <td style="padding: 4px; background: #fff; border: 1px solid #dbeafe; color:#0b74f0;"><strong>${esc(emp.paidLeaveDays ?? 0)}</strong><br/><span style="color:#64748b;">Paid Lv</span></td>
+                <td style="padding: 4px; background: #fff; border: 1px solid #dbeafe; color:#be123c;"><strong>${esc(emp.unpaidLeaveDays ?? 0)}</strong><br/><span style="color:#64748b;">Unpaid Lv</span></td>
+                <td style="padding: 4px; background: #fff; border: 1px solid #dbeafe; color:#047857;"><strong>${Number(emp.totalOvertimeHours || 0).toFixed(1)}</strong><br/><span style="color:#64748b;">OT Hrs</span></td>
+              </tr>
+            </table>
+          </div>
+          ` : ''}
 
           <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px;">
             <tr>
@@ -371,21 +448,24 @@ export default function PrintAndExportCenter({ isOpen, onClose, document, userEm
                 
                 <table style="width: 100%; font-size: 11px; border-collapse: collapse;">
                   <tr>
-                    <td style="padding: 5px 0; color: #334155;">Basic Salary (50% baseline)</td>
+                    <td style="padding: 5px 0; color: #334155;">Basic Salary</td>
                     <td style="padding: 5px 0; text-align: right; font-family: monospace; font-weight: bold; color: #0f172a;">₹${basic?.toLocaleString('en-IN') || '0'}</td>
                   </tr>
                   <tr>
-                    <td style="padding: 5px 0; color: #334155;">House Rent allowance (HRA) (25%)</td>
+                    <td style="padding: 5px 0; color: #334155;">House Rent allowance (HRA)</td>
                     <td style="padding: 5px 0; text-align: right; font-family: monospace; font-weight: bold; color: #0f172a;">₹${hra?.toLocaleString('en-IN') || '0'}</td>
                   </tr>
                   <tr>
-                    <td style="padding: 5px 0; color: #334155;">Special Allowance (25%)</td>
+                    <td style="padding: 5px 0; color: #334155;">Special Allowance</td>
                     <td style="padding: 5px 0; text-align: right; font-family: monospace; font-weight: bold; color: #0f172a;">₹${specialAllowance?.toLocaleString('en-IN') || '0'}</td>
                   </tr>
                   <tr style="color: #059669;">
                     <td style="padding: 5px 0;">Ground Expenses Allowances</td>
                     <td style="padding: 5px 0; text-align: right; font-family: monospace; font-weight: bold;">+₹${allowance?.toLocaleString('en-IN') || '0'}</td>
                   </tr>
+                  ${customComps.filter((c) => c.kind !== 'deduction').map((c) => `<tr style="color: #047857;"><td style="padding: 5px 0;">${esc(c.name)}</td><td style="padding: 5px 0; text-align: right; font-family: monospace; font-weight: bold;">+₹${Number(c.amount || 0).toLocaleString('en-IN')}</td></tr>`).join('')}
+                  ${overtimePay > 0 ? `<tr style="color: #047857;"><td style="padding: 5px 0;">Overtime Pay (${Number(emp.totalOvertimeHours || 0).toFixed(1)} hrs)</td><td style="padding: 5px 0; text-align: right; font-family: monospace; font-weight: bold;">+₹${overtimePay.toLocaleString('en-IN')}</td></tr>` : ''}
+                  ${salaryAdjustment > 0 ? `<tr style="color: #0b74f0;"><td style="padding: 5px 0;">Salary Adjustment / Bonus</td><td style="padding: 5px 0; text-align: right; font-family: monospace; font-weight: bold;">+₹${salaryAdjustment.toLocaleString('en-IN')}</td></tr>` : ''}
                   <tr>
                     <td colspan="2" style="padding-top: 10px;">
                       <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 10px; display: flex; justify-content: space-between; font-weight: bold; font-size: 11px; color: #0f172a;">
@@ -399,25 +479,30 @@ export default function PrintAndExportCenter({ isOpen, onClose, document, userEm
 
               <!-- Statutory Deductions Column -->
               <td style="width: 50%; vertical-align: top; border-left: 1px solid #f1f5f9; padding-left: 12px;">
-                <div style="font-size: 10px; font-weight: 900; text-transform: uppercase; color: #94a3b8; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 10px; letter-spacing: 0.5px;">Statutory Deductions</div>
+                <div style="font-size: 10px; font-weight: 900; text-transform: uppercase; color: #94a3b8; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 10px; letter-spacing: 0.5px;">Statutory & Attendance Deductions</div>
                 
                 <table style="width: 100%; font-size: 11px; border-collapse: collapse;">
                   <tr style="color: #475569;">
-                    <td style="padding: 5px 0;">Employee Provident Fund (12%)</td>
+                    <td style="padding: 5px 0;">Employee Provident Fund (${esc(emp.epfRate ?? 12)}%)</td>
                     <td style="padding: 5px 0; text-align: right; font-family: monospace; font-weight: bold;">-₹${epf?.toLocaleString('en-IN') || '0'}</td>
                   </tr>
                   <tr style="color: #475569;">
-                    <td style="padding: 5px 0;">Employee State Insurance (0.75%)</td>
+                    <td style="padding: 5px 0;">Employee State Insurance (${esc(emp.esiRate ?? 0.75)}%)</td>
                     <td style="padding: 5px 0; text-align: right; font-family: monospace; font-weight: bold;">-₹${esi?.toLocaleString('en-IN') || '0'}</td>
                   </tr>
                   <tr style="color: #475569;">
-                    <td style="padding: 5px 0;">Tax Withheld / TDS (10%)</td>
+                    <td style="padding: 5px 0;">Tax Withheld / TDS (${esc(emp.tdsRate ?? 10)}%)</td>
                     <td style="padding: 5px 0; text-align: right; font-family: monospace; font-weight: bold;">-₹${tds?.toLocaleString('en-IN') || '0'}</td>
                   </tr>
                   <tr style="color: #475569;">
                     <td style="padding: 5px 0;">Professional Tax (PT Rate)</td>
                     <td style="padding: 5px 0; text-align: right; font-family: monospace; font-weight: bold;">-₹${profTax?.toLocaleString('en-IN') || '0'}</td>
                   </tr>
+                  ${customComps.filter((c) => c.kind === 'deduction').map((c) => `<tr style="color: #b91c1c;"><td style="padding: 5px 0;">${esc(c.name)}</td><td style="padding: 5px 0; text-align: right; font-family: monospace; font-weight: bold;">-₹${Number(c.amount || 0).toLocaleString('en-IN')}</td></tr>`).join('')}
+                  ${absenceDeduction > 0 ? `<tr style="color: #b91c1c;"><td style="padding: 5px 0;">Absence / Half-Day Deduction</td><td style="padding: 5px 0; text-align: right; font-family: monospace; font-weight: bold;">-₹${absenceDeduction.toLocaleString('en-IN')}</td></tr>` : ''}
+                  ${unpaidLeaveDeduction > 0 ? `<tr style="color: #b91c1c;"><td style="padding: 5px 0;">Unpaid Leave Deduction</td><td style="padding: 5px 0; text-align: right; font-family: monospace; font-weight: bold;">-₹${unpaidLeaveDeduction.toLocaleString('en-IN')}</td></tr>` : ''}
+                  ${lateDeduction > 0 ? `<tr style="color: #b45309;"><td style="padding: 5px 0;">Late Arrival Deduction</td><td style="padding: 5px 0; text-align: right; font-family: monospace; font-weight: bold;">-₹${lateDeduction.toLocaleString('en-IN')}</td></tr>` : ''}
+                  ${salaryAdjustment < 0 ? `<tr style="color: #b91c1c;"><td style="padding: 5px 0;">Salary Adjustment / Recovery</td><td style="padding: 5px 0; text-align: right; font-family: monospace; font-weight: bold;">-₹${Math.abs(salaryAdjustment).toLocaleString('en-IN')}</td></tr>` : ''}
                   <tr>
                     <td colspan="2" style="padding-top: 10px;">
                       <div style="background: #fdf2f2; border: 1px solid #fecaca; border-radius: 6px; padding: 6px 10px; display: flex; justify-content: space-between; font-weight: bold; font-size: 11px; color: #b91c1c;">
@@ -923,12 +1008,17 @@ export default function PrintAndExportCenter({ isOpen, onClose, document, userEm
                 const esi = data.esi || 0;
                 const tds = data.tds || 0;
                 const profTax = data.profTax || 0;
-                const totalDeductions = data.totalDeductions !== undefined ? data.totalDeductions : (epf + esi + tds + profTax);
+                const overtimePay = data.overtimePay || 0;
+                const absenceDeduction = data.absenceDeduction || 0;
+                const unpaidLeaveDeduction = data.unpaidLeaveDeduction || 0;
+                const lateDeduction = data.lateDeduction || 0;
+                const salaryAdjustment = data.salaryAdjustment || 0;
+                const totalDeductions = data.totalDeductions !== undefined ? data.totalDeductions : (epf + esi + tds + profTax + absenceDeduction + unpaidLeaveDeduction + lateDeduction);
                 
                 const netPay = data.calculatedNet !== undefined ? data.calculatedNet : data.netPay;
                 const cycle = `${data.billingMonth || 'Current'} ${data.billingYear || ''}`.trim() || 'Current';
 
-                const formatINR = (val: number) => '₹' + val.toLocaleString('en-IN');
+                const formatINR = (val: number) => `${val < 0 ? '-' : ''}₹${Math.abs(Math.round(val)).toLocaleString('en-IN')}`;
 
                 return (
                   <div className="space-y-4 text-[#082458] text-xs font-sans">
@@ -945,15 +1035,54 @@ export default function PrintAndExportCenter({ isOpen, onClose, document, userEm
                         <span className="text-[9px] font-extrabold uppercase text-slate-400 block tracking-wider">Recipient Worker Detail:</span>
                         <span className="font-bold text-[#082458] text-sm block mt-0.5">{data.name || 'N/A'}</span>
                         <span className="text-[10.5px] text-slate-500 font-medium">{data.role || 'N/A'}</span>
-                        <span className="text-[10.5px] text-slate-500 block">Department: {data.department || 'N/A'}</span>
+                        <span className="text-[10.5px] text-slate-500 block">
+                          Department: {data.department || 'N/A'}
+                          {data.gradeCode ? ` • Grade: ${data.gradeCode} (${data.gradeName || ''})` : ''}
+                        </span>
                       </div>
                       <div className="text-right">
                         <span className="text-[9px] font-extrabold uppercase text-slate-400 block tracking-wider">Payment Coordinates:</span>
                         <p className="font-mono font-bold text-[#082458] text-[11px] block mt-0.5">Reference ID: {data.employeeId || data.id || 'N/A'}-CY9</p>
+                        {data.biometricUserId && (
+                          <p className="font-mono text-[10px] text-slate-500">Biometric PIN: {data.biometricUserId}</p>
+                        )}
                         <p className="text-slate-500 text-[10.5px]">Method: Instant IMPS NEFT Transfer</p>
-                        <p className="font-black text-emerald-600 uppercase text-[9px] mt-0.5">Status: Reconciled & Paid</p>
+                        <p className="font-black text-emerald-600 uppercase text-[9px] mt-0.5">Status: {data.paidStatus || 'Reconciled & Paid'}</p>
                       </div>
                     </div>
+
+                    {/* Biometric Attendance Summary Band */}
+                    {data.workingDays !== undefined && (
+                      <div className="bg-[#eef4fb] border border-[#0b74f0]/20 rounded-xl p-3">
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-[9.5px] font-black uppercase tracking-wider text-[#082458]">
+                            Biometric Attendance Summary (ZKTeco Synced)
+                          </span>
+                          {data.totalWorkHours !== undefined && (
+                            <span className="text-[9.5px] font-mono text-slate-500">
+                              Total Work: {Number(data.totalWorkHours).toFixed(1)} hrs
+                            </span>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-4 sm:grid-cols-8 gap-2 text-center">
+                          {[
+                            { label: 'Working', val: data.workingDays, cls: 'text-[#082458]' },
+                            { label: 'Present', val: data.presentDays ?? 0, cls: 'text-emerald-700' },
+                            { label: 'Late', val: data.lateDays ?? 0, cls: 'text-amber-700' },
+                            { label: 'Half Day', val: data.halfDays ?? 0, cls: 'text-orange-700' },
+                            { label: 'Absent', val: data.absentDays ?? 0, cls: 'text-rose-700' },
+                            { label: 'Paid Lv', val: data.paidLeaveDays ?? 0, cls: 'text-[#0b74f0]' },
+                            { label: 'Unpaid Lv', val: data.unpaidLeaveDays ?? 0, cls: 'text-rose-600' },
+                            { label: 'OT Hrs', val: Number(data.totalOvertimeHours || 0).toFixed(1), cls: 'text-emerald-700' },
+                          ].map((cell) => (
+                            <div key={cell.label} className="bg-white rounded-lg p-1.5 border border-slate-200/80">
+                              <span className="text-[8.5px] uppercase font-bold text-slate-400 block">{cell.label}</span>
+                              <span className={`text-xs font-black font-mono ${cell.cls}`}>{cell.val}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     {/* Earnings and Deductions Columns */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-1">
@@ -962,17 +1091,17 @@ export default function PrintAndExportCenter({ isOpen, onClose, document, userEm
                         <span className="text-[9.5px] font-black text-slate-400 uppercase tracking-wider block border-b border-slate-100 pb-1">Component Earnings</span>
                         
                         <div className="flex justify-between font-medium">
-                          <span>Basic Salary (50% baseline)</span>
+                          <span>Basic Salary</span>
                           <span className="font-mono text-[#082458]">{formatINR(basic)}</span>
                         </div>
 
                         <div className="flex justify-between font-medium">
-                          <span>House Rent allowance (HRA) (25%)</span>
+                          <span>House Rent allowance (HRA)</span>
                           <span className="font-mono text-[#082458]">{formatINR(hra)}</span>
                         </div>
 
                         <div className="flex justify-between font-medium">
-                          <span>Special Allowance (25%)</span>
+                          <span>Special Allowance</span>
                           <span className="font-mono text-[#082458]">{formatINR(specialAllowance)}</span>
                         </div>
 
@@ -980,6 +1109,29 @@ export default function PrintAndExportCenter({ isOpen, onClose, document, userEm
                           <span>Ground Expenses Allowances</span>
                           <span className="font-mono">+{formatINR(allowance)}</span>
                         </div>
+
+                        {(Array.isArray(data.customComponentsBreakdown) ? data.customComponentsBreakdown : [])
+                          .filter((c: any) => c.kind !== 'deduction')
+                          .map((c: any, idx: number) => (
+                            <div key={`${c.name}-${idx}`} className="flex justify-between font-medium text-emerald-700">
+                              <span>{c.name}</span>
+                              <span className="font-mono">+{formatINR(Number(c.amount || 0))}</span>
+                            </div>
+                          ))}
+
+                        {overtimePay > 0 && (
+                          <div className="flex justify-between font-medium text-emerald-700">
+                            <span>Overtime Pay ({Number(data.totalOvertimeHours || 0).toFixed(1)} hrs)</span>
+                            <span className="font-mono">+{formatINR(overtimePay)}</span>
+                          </div>
+                        )}
+
+                        {salaryAdjustment > 0 && (
+                          <div className="flex justify-between font-medium text-[#0b74f0]">
+                            <span>Salary Adjustment / Bonus</span>
+                            <span className="font-mono">+{formatINR(salaryAdjustment)}</span>
+                          </div>
+                        )}
 
                         <div className="border-t border-slate-200 pt-1.5 flex justify-between font-bold text-[#082458] bg-slate-50 px-2 py-1 rounded">
                           <span>Gross Earnings Sum</span>
@@ -989,20 +1141,20 @@ export default function PrintAndExportCenter({ isOpen, onClose, document, userEm
 
                       {/* Deductions */}
                       <div className="space-y-2 border-l border-slate-100 pl-4">
-                        <span className="text-[9.5px] font-black text-slate-400 uppercase tracking-wider block border-b border-slate-100 pb-1">Statutory Deductions</span>
+                        <span className="text-[9.5px] font-black text-slate-400 uppercase tracking-wider block border-b border-slate-100 pb-1">Statutory & Attendance Deductions</span>
                         
                         <div className="flex justify-between text-slate-600">
-                          <span>Employee Provident Fund (12%)</span>
+                          <span>Employee Provident Fund ({data.epfRate ?? 12}%)</span>
                           <span className="font-mono">-{formatINR(epf)}</span>
                         </div>
 
                         <div className="flex justify-between text-slate-600">
-                          <span>Employee State Insurance (0.75%)</span>
+                          <span>Employee State Insurance ({data.esiRate ?? 0.75}%)</span>
                           <span className="font-mono">-{formatINR(esi)}</span>
                         </div>
 
                         <div className="flex justify-between text-slate-600">
-                          <span>Tax Withheld / TDS (10%)</span>
+                          <span>Tax Withheld / TDS ({data.tdsRate ?? 10}%)</span>
                           <span className="font-mono">-{formatINR(tds)}</span>
                         </div>
 
@@ -1010,6 +1162,43 @@ export default function PrintAndExportCenter({ isOpen, onClose, document, userEm
                           <span>Professional Tax (PT Rate)</span>
                           <span className="font-mono">-{formatINR(profTax)}</span>
                         </div>
+
+                        {(Array.isArray(data.customComponentsBreakdown) ? data.customComponentsBreakdown : [])
+                          .filter((c: any) => c.kind === 'deduction')
+                          .map((c: any, idx: number) => (
+                            <div key={`${c.name}-${idx}`} className="flex justify-between text-rose-600">
+                              <span>{c.name}</span>
+                              <span className="font-mono">-{formatINR(Number(c.amount || 0))}</span>
+                            </div>
+                          ))}
+
+                        {absenceDeduction > 0 && (
+                          <div className="flex justify-between text-rose-600">
+                            <span>Absence / Half-Day Deduction</span>
+                            <span className="font-mono">-{formatINR(absenceDeduction)}</span>
+                          </div>
+                        )}
+
+                        {unpaidLeaveDeduction > 0 && (
+                          <div className="flex justify-between text-rose-600">
+                            <span>Unpaid Leave Deduction</span>
+                            <span className="font-mono">-{formatINR(unpaidLeaveDeduction)}</span>
+                          </div>
+                        )}
+
+                        {lateDeduction > 0 && (
+                          <div className="flex justify-between text-amber-700">
+                            <span>Late Arrival Deduction</span>
+                            <span className="font-mono">-{formatINR(lateDeduction)}</span>
+                          </div>
+                        )}
+
+                        {salaryAdjustment < 0 && (
+                          <div className="flex justify-between text-rose-600">
+                            <span>Salary Adjustment / Recovery</span>
+                            <span className="font-mono">{formatINR(salaryAdjustment)}</span>
+                          </div>
+                        )}
 
                         <div className="border-t border-slate-200 pt-1.5 flex justify-between font-bold text-rose-600 bg-rose-50 px-2 py-1 rounded">
                           <span>Gross Deductions</span>
@@ -1022,7 +1211,11 @@ export default function PrintAndExportCenter({ isOpen, onClose, document, userEm
                     <div className="bg-[#041845] text-white p-4 rounded-2xl flex justify-between items-center mt-6">
                       <div>
                         <span className="text-[9.5px] text-slate-400 uppercase font-black tracking-widest block">Net Settled Salary</span>
-                        <p className="text-[10px] text-slate-300 italic mt-0.5">Certified secure bank wire transfer.</p>
+                        <p className="text-[10px] text-slate-300 italic mt-0.5">
+                          {data.adjustmentReason
+                            ? `Adjustment note: ${data.adjustmentReason}`
+                            : 'Certified secure bank wire transfer.'}
+                        </p>
                       </div>
                       <span className="text-lg font-black font-mono tracking-tight text-emerald-400">
                         {formatINR(netPay)}

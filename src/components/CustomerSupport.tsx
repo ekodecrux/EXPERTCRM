@@ -6,6 +6,7 @@ import {
   Clock, MapPin, Mail, Phone, ChevronRight, Check, UserCheck, Calendar, Printer
 } from 'lucide-react';
 import { SupportTicket, Lead } from '../types';
+import { getTenantStorageKey } from '../utils/tenantStorage';
 
 interface CustomerSupportProps {
   tickets: SupportTicket[];
@@ -13,6 +14,7 @@ interface CustomerSupportProps {
   onAddTicket: (ticket: Omit<SupportTicket, 'id' | 'createdTime'>) => void;
   onUpdateTicketStatus: (id: string, newStatus: SupportTicket['status']) => void;
   onAddAiResponse: (id: string, draft: string) => void;
+  tenantScope?: string;
 }
 
 // Sub-Tab types for support workflow
@@ -200,31 +202,38 @@ export default function CustomerSupport({
   leads,
   onAddTicket,
   onUpdateTicketStatus,
-  onAddAiResponse
+  onAddAiResponse,
+  tenantScope
 }: CustomerSupportProps) {
+  const isScopedClient = Boolean(tenantScope);
+  const customersKey = getTenantStorageKey('crm_support_customers', tenantScope);
+  const complaintsKey = getTenantStorageKey('crm_support_complaints', tenantScope);
+  const servicesKey = getTenantStorageKey('crm_support_services', tenantScope);
+  const remindersKey = getTenantStorageKey('crm_leads_reminders', tenantScope);
+
   // Navigation
   const [activeTab, setActiveTab] = useState<SupportSubTab>('customers');
 
   // Customer State
   const [customers, setCustomers] = useState<Customer[]>(() => {
-    const saved = localStorage.getItem('crm_support_customers');
-    return saved ? JSON.parse(saved) : DEFAULT_CUSTOMERS;
+    const saved = localStorage.getItem(customersKey);
+    return saved ? JSON.parse(saved) : (isScopedClient ? [] : DEFAULT_CUSTOMERS);
   });
-  const [selectedCustomerId, setSelectedCustomerId] = useState<string>("CUST-101");
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string>(isScopedClient ? '' : "CUST-101");
   const [customerSearch, setCustomerSearch] = useState('');
 
   // Complaint State
   const [complaints, setComplaints] = useState<Complaint[]>(() => {
-    const saved = localStorage.getItem('crm_support_complaints');
-    return saved ? JSON.parse(saved) : DEFAULT_COMPLAINTS;
+    const saved = localStorage.getItem(complaintsKey);
+    return saved ? JSON.parse(saved) : (isScopedClient ? [] : DEFAULT_COMPLAINTS);
   });
   const [complaintFilter, setComplaintFilter] = useState<'All' | 'Unresolved' | 'Resolved'>('All');
   const [complaintSearch, setComplaintSearch] = useState('');
 
   // Service Request State
   const [services, setServices] = useState<ServiceRequest[]>(() => {
-    const saved = localStorage.getItem('crm_support_services');
-    return saved ? JSON.parse(saved) : DEFAULT_SERVICES;
+    const saved = localStorage.getItem(servicesKey);
+    return saved ? JSON.parse(saved) : (isScopedClient ? [] : DEFAULT_SERVICES);
   });
   const [serviceSearch, setServiceSearch] = useState('');
 
@@ -293,8 +302,9 @@ export default function CustomerSupport({
     priority: 'High' | 'Medium' | 'Low';
     isCompleted: boolean;
   }[]>(() => {
-    const saved = localStorage.getItem('crm_leads_reminders');
+    const saved = localStorage.getItem(remindersKey);
     if (saved) return JSON.parse(saved);
+    if (isScopedClient) return [];
     return [
       { id: 'REM-1', leadId: 'L-101', clientName: 'John Doe', reminderText: 'Draft security whitelist specifications document', dateTime: '2026-06-18T14:30', priority: 'Medium', isCompleted: false },
       { id: 'REM-2', leadId: 'L-103', clientName: 'David Miller', reminderText: 'Call with legal counsel regarding data sharing terms', dateTime: '2026-06-17T17:00', priority: 'High', isCompleted: false }
@@ -308,8 +318,8 @@ export default function CustomerSupport({
   const [remPriority, setRemPriority] = useState<'High' | 'Medium' | 'Low'>('Medium');
 
   useEffect(() => {
-    localStorage.setItem('crm_leads_reminders', JSON.stringify(reminders));
-  }, [reminders]);
+    localStorage.setItem(remindersKey, JSON.stringify(reminders));
+  }, [reminders, remindersKey]);
 
   const handleCreateReminder = (e: React.FormEvent) => {
     e.preventDefault();
@@ -333,16 +343,16 @@ export default function CustomerSupport({
 
   // Sync state to local storage
   useEffect(() => {
-    localStorage.setItem('crm_support_customers', JSON.stringify(customers));
-  }, [customers]);
+    localStorage.setItem(customersKey, JSON.stringify(customers));
+  }, [customers, customersKey]);
 
   useEffect(() => {
-    localStorage.setItem('crm_support_complaints', JSON.stringify(complaints));
-  }, [complaints]);
+    localStorage.setItem(complaintsKey, JSON.stringify(complaints));
+  }, [complaints, complaintsKey]);
 
   useEffect(() => {
-    localStorage.setItem('crm_support_services', JSON.stringify(services));
-  }, [services]);
+    localStorage.setItem(servicesKey, JSON.stringify(services));
+  }, [services, servicesKey]);
 
   // Handle active customer profile helper
   const selectedCustomer = customers.find(c => c.id === selectedCustomerId) || customers[0] || null;

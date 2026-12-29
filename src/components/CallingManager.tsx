@@ -14,6 +14,7 @@ import { INITIAL_CALL_AGENTS } from '../initialData';
 import CallAgentMobileApp from './CallAgentMobileApp';
 import { downloadExpertCallAgentApk } from '../utils/apkDownloader';
 import { PWAInstallButton } from './PWAInstallButton';
+import { getTenantStorageKey } from '../utils/tenantStorage';
 
 interface CallingManagerProps {
   callLogs: CallLog[];
@@ -24,6 +25,7 @@ interface CallingManagerProps {
   userSession?: UserSession | null;
   accessControl?: AccessControl;
   leads?: Lead[];
+  tenantScope?: string;
 }
 
 // Main sub-panes for Calling Manager
@@ -37,27 +39,36 @@ export default function CallingManager({
   onDeleteLog,
   userSession,
   accessControl,
-  leads = []
+  leads = [],
+  tenantScope
 }: CallingManagerProps) {
+  const isScopedClient = Boolean(tenantScope);
+  const callAgentsKey = getTenantStorageKey('crm_call_agents', tenantScope);
+  const gatewayConfigKey = getTenantStorageKey('calling_gateway_config', tenantScope);
+  const autoIncomingKey = getTenantStorageKey('calling_auto_incoming_active', tenantScope);
+  const enrichedMetaKey = getTenantStorageKey('calling_enriched_meta', tenantScope);
+  const missedAlertsKey = getTenantStorageKey('calling_missed_alerts', tenantScope);
+  const quickContactsKey = getTenantStorageKey('calling_quick_contacts', tenantScope);
+
   // Default to live monitoring for managers, or synced logs for agents
   const isAgentUser = userSession?.role === 'Call Agent';
   const [activeTab, setActiveTab] = useState<PanelSubTab>(isAgentUser ? 'synced_logs' : 'monitor');
 
   // Call Agents State with persistence
   const [agents, setAgents] = useState<CallAgent[]>(() => {
-    const saved = localStorage.getItem('crm_call_agents');
+    const saved = localStorage.getItem(callAgentsKey);
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       } catch (e) {}
     }
-    return INITIAL_CALL_AGENTS;
+    return isScopedClient ? [] : INITIAL_CALL_AGENTS;
   });
 
   useEffect(() => {
-    localStorage.setItem('crm_call_agents', JSON.stringify(agents));
-  }, [agents]);
+    localStorage.setItem(callAgentsKey, JSON.stringify(agents));
+  }, [agents, callAgentsKey]);
 
   // Mobile App Simulator & Modals state
   const [showMobileSimulator, setShowMobileSimulator] = useState(false);
@@ -84,15 +95,17 @@ export default function CallingManager({
 
   // Real-time synchronization listeners for Mobile Companion App
   useEffect(() => {
-    // 1. Initial fetch from server
-    fetch('/api/call-agents')
-      .then(res => res.json())
-      .then(data => {
-        if (data?.agents && Array.isArray(data.agents)) {
-          setAgents(data.agents);
-        }
-      })
-      .catch(() => {});
+    // 1. Initial fetch from server (HQ only to prevent cross-tenant agent leakage)
+    if (!isScopedClient) {
+      fetch('/api/call-agents')
+        .then(res => res.json())
+        .then(data => {
+          if (data?.agents && Array.isArray(data.agents)) {
+            setAgents(data.agents);
+          }
+        })
+        .catch(() => {});
+    }
 
     // 2. Custom event dispatched by mobile app
     const handleMobileStatusChange = (e: any) => {
@@ -113,23 +126,25 @@ export default function CallingManager({
 
     window.addEventListener('crm-mobile-agent-status-change', handleMobileStatusChange);
 
-    // 3. Periodic poll for multi-tab sync
-    const pollInterval = setInterval(() => {
-      fetch('/api/call-agents')
-        .then(res => res.json())
-        .then(data => {
-          if (data?.agents && Array.isArray(data.agents)) {
-            setAgents(data.agents);
-          }
-        })
-        .catch(() => {});
-    }, 5000);
+    // 3. Periodic poll for multi-tab sync (HQ only)
+    const pollInterval = !isScopedClient
+      ? setInterval(() => {
+          fetch('/api/call-agents')
+            .then(res => res.json())
+            .then(data => {
+              if (data?.agents && Array.isArray(data.agents)) {
+                setAgents(data.agents);
+              }
+            })
+            .catch(() => {});
+        }, 5000)
+      : null;
 
     return () => {
       window.removeEventListener('crm-mobile-agent-status-change', handleMobileStatusChange);
-      clearInterval(pollInterval);
+      if (pollInterval) clearInterval(pollInterval);
     };
-  }, []);
+  }, [isScopedClient]);
 
   // Check authorization
   // Current user authorization determination:
@@ -148,7 +163,7 @@ export default function CallingManager({
 
   // Twilio/VoIP/Gateway Account configuration
   const [gatewayConfig, setGatewayConfig] = useState(() => {
-    const saved = localStorage.getItem('calling_gateway_config');
+    const saved = localStorage.getItem(gatewayConfigKey);
     if (saved) return JSON.parse(saved);
     return {
       accountSid: '',
@@ -169,8 +184,8 @@ export default function CallingManager({
   });
 
   useEffect(() => {
-    localStorage.setItem('calling_gateway_config', JSON.stringify(gatewayConfig));
-  }, [gatewayConfig]);
+    localStorage.setItem(gatewayConfigKey, JSON.stringify(gatewayConfig));
+  }, [gatewayConfig, gatewayConfigKey]);
 
   const [saveAlert, setSaveAlert] = useState<string | null>(null);
   
@@ -226,7 +241,7 @@ export default function CallingManager({
   // Automated background incoming calls setting
   const [autoIncomingActive, setAutoIncomingActive] = useState(() => {
     // Stop all incoming calls at present as requested by the user
-    localStorage.setItem('calling_auto_incoming_active', 'false');
+    localStorage.setItem(autoIncomingKey, 'false');
     return false;
   });
 
@@ -509,7 +524,7 @@ export default function CallingManager({
     recordingLength?: string;
     ivrPath?: string;
   }>>(() => {
-    const saved = localStorage.getItem('calling_enriched_meta');
+    const saved = localStorage.getItem(enrichedMetaKey);
     if (saved) return JSON.parse(saved);
     return {};
   });
@@ -524,7 +539,7 @@ export default function CallingManager({
     isUnread: boolean;
     reason?: string;
   }[]>(() => {
-    const saved = localStorage.getItem('calling_missed_alerts');
+    const saved = localStorage.getItem(missedAlertsKey);
     if (saved) return JSON.parse(saved);
     return [];
   });
@@ -543,12 +558,12 @@ export default function CallingManager({
 
   // Sync to local storage
   useEffect(() => {
-    localStorage.setItem('calling_enriched_meta', JSON.stringify(enrichedMeta));
-  }, [enrichedMeta]);
+    localStorage.setItem(enrichedMetaKey, JSON.stringify(enrichedMeta));
+  }, [enrichedMeta, enrichedMetaKey]);
 
   useEffect(() => {
-    localStorage.setItem('calling_missed_alerts', JSON.stringify(missedCallAlerts));
-  }, [missedCallAlerts]);
+    localStorage.setItem(missedAlertsKey, JSON.stringify(missedCallAlerts));
+  }, [missedCallAlerts, missedAlertsKey]);
 
   // Handle active countdown / call duration timer
   useEffect(() => {
@@ -593,8 +608,9 @@ export default function CallingManager({
 
   // Clients list for fast dialer clicks - supports entering fresh data
   const [quickContacts, setQuickContacts] = useState<{ name: string; phone: string; company: string }[]>(() => {
-    const saved = localStorage.getItem('calling_quick_contacts');
+    const saved = localStorage.getItem(quickContactsKey);
     if (saved) return JSON.parse(saved);
+    if (isScopedClient) return [];
     return [
       { name: "John Doe", phone: "9876543210", company: "Bluestone Biotech" },
       { name: "Preeti Sharma", phone: "9123456789", company: "Apex Retail" },
@@ -604,8 +620,8 @@ export default function CallingManager({
   });
 
   useEffect(() => {
-    localStorage.setItem('calling_quick_contacts', JSON.stringify(quickContacts));
-  }, [quickContacts]);
+    localStorage.setItem(quickContactsKey, JSON.stringify(quickContacts));
+  }, [quickContacts, quickContactsKey]);
 
   // Simulated live voice dialogues
   const dialogScript = [
@@ -769,8 +785,8 @@ export default function CallingManager({
 
   // Sync auto-incoming setting to local storage
   useEffect(() => {
-    localStorage.setItem('calling_auto_incoming_active', String(autoIncomingActive));
-  }, [autoIncomingActive]);
+    localStorage.setItem(autoIncomingKey, String(autoIncomingActive));
+  }, [autoIncomingActive, autoIncomingKey]);
 
   // Synchronize state changes to window for the global HUD in App.tsx
   useEffect(() => {
@@ -3532,7 +3548,7 @@ export default function CallingManager({
                     channelStatus: 'Inactive' as 'Active' | 'Inactive'
                   };
                   setGatewayConfig(emptyConfig);
-                  localStorage.setItem('calling_gateway_config', JSON.stringify(emptyConfig));
+                  localStorage.setItem(gatewayConfigKey, JSON.stringify(emptyConfig));
                   setSaveAlert('All present system user credentials wiped.');
                   setTimeout(() => setSaveAlert(null), 3000);
                 }}
@@ -3560,7 +3576,7 @@ export default function CallingManager({
                       channelStatus: 'Active' as 'Active' | 'Inactive'
                     };
                     setGatewayConfig(mockConfig);
-                    localStorage.setItem('calling_gateway_config', JSON.stringify(mockConfig));
+                    localStorage.setItem(gatewayConfigKey, JSON.stringify(mockConfig));
                     setSaveAlert('Restored demo credentials.');
                     setTimeout(() => setSaveAlert(null), 3000);
                   }}
@@ -3571,7 +3587,7 @@ export default function CallingManager({
                 <button 
                   type="button"
                   onClick={() => {
-                    localStorage.setItem('calling_gateway_config', JSON.stringify(gatewayConfig));
+                    localStorage.setItem(gatewayConfigKey, JSON.stringify(gatewayConfig));
                     setSaveAlert('Credentials updated successfully!');
                     setTimeout(() => setSaveAlert(null), 3000);
                   }}

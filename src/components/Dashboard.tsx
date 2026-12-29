@@ -16,6 +16,7 @@ import {
   Activity,
   Receipt,
   UserCheck,
+  Building2,
 } from 'lucide-react';
 import {
   Lead,
@@ -26,6 +27,7 @@ import {
   Employee,
   CommsLog,
 } from '../types';
+import { getTenantStorageKey } from '../utils/tenantStorage';
 
 interface DashboardProps {
   leads: Lead[];
@@ -36,6 +38,10 @@ interface DashboardProps {
   employees: Employee[];
   commsLogs: CommsLog[];
   userRole?: string;
+  isClientPortal?: boolean;
+  tenantScope?: string;
+  workspaceName?: string;
+  branchesCount?: number;
   onNavigate: (tab: string) => void;
   onAddLeadOpen: () => void;
   onAddCustomerOpen: () => void;
@@ -137,6 +143,10 @@ export default function Dashboard({
   tasks,
   commsLogs,
   userRole = 'Super Admin',
+  isClientPortal = false,
+  tenantScope,
+  workspaceName,
+  branchesCount = 1,
   onNavigate,
   onAddCustomerOpen,
   onCreateTaskOpen,
@@ -147,30 +157,41 @@ export default function Dashboard({
   const [hoveredChartIdx, setHoveredChartIdx] = useState<number | null>(null);
   const [hoveredSegment, setHoveredSegment] = useState<string | null>(null);
 
+  const isSuperAdminView = userRole === 'Super Admin' && !isClientPortal;
+
   const storedTenants = useMemo(
-    () => safeParseLocalArray<StoredTenant>('saas_tenants'),
-    []
+    () => (isClientPortal ? [] : safeParseLocalArray<StoredTenant>('saas_tenants')),
+    [isClientPortal]
   );
+  const invoicesStorageKey = getTenantStorageKey('crm_leads_invoices', tenantScope);
   const storedInvoices = useMemo(
-    () => safeParseLocalArray<StoredInvoice>('crm_leads_invoices'),
-    []
+    () => safeParseLocalArray<StoredInvoice>(invoicesStorageKey),
+    [invoicesStorageKey]
   );
 
-  // KPI Metrics (reflecting live tenant & invoice changes on top of baseline)
-  const totalTenantsCount = 1245 + (storedTenants.length || 3);
-  const totalInvoicesCount = 8764 + (storedInvoices.length || 1);
+  // KPI Metrics
+  const totalTenantsCount = isClientPortal
+    ? leads.length
+    : 1245 + (storedTenants.length || 3);
+  const totalInvoicesCount = isClientPortal
+    ? storedInvoices.length
+    : 8764 + (storedInvoices.length || 1);
   const wonRevenueDelta = leads
     .filter((l) => l.status === 'Won')
     .reduce((sum, l) => sum + (Number(l.value) || 0), 0);
   const paidInvoiceDelta = storedInvoices
     .filter((inv) => inv.status === 'Paid')
     .reduce((sum, inv) => sum + (Number(inv.totalAmount) || 0), 0);
-  const totalRevenue =
-    2450000 +
-    (wonRevenueDelta > 1500000 ? wonRevenueDelta - 1500000 : 0) +
-    (paidInvoiceDelta > 350000 ? paidInvoiceDelta - 350000 : 0);
+  const totalRevenue = isClientPortal
+    ? Math.max(wonRevenueDelta, paidInvoiceDelta)
+    : 2450000 +
+      (wonRevenueDelta > 1500000 ? wonRevenueDelta - 1500000 : 0) +
+      (paidInvoiceDelta > 350000 ? paidInvoiceDelta - 350000 : 0);
   const activeTenantsDelta = storedTenants.filter((t) => t.status === 'Active').length;
-  const activeSubscriptionsCount = 1118 + (activeTenantsDelta || 2);
+  const activeSubscriptionsCount = isClientPortal
+    ? branchesCount
+    : 1118 + (activeTenantsDelta || 2);
+  const openTicketsCount = supportTickets.filter((t) => t.status !== 'Resolved').length;
 
   // Sales Overview series
   const chartData = SALES_SERIES_BY_TIMEFRAME[timeframe];
@@ -204,8 +225,30 @@ export default function Dashboard({
   const invoicesCoords = getChartCoords('invoices');
   const revenueCoords = getChartCoords('revenue');
 
-  // Subscription Status Donut segments
+  // Subscription / Lead Status Donut segments
   const subscriptionBreakdown = useMemo(() => {
+    if (isClientPortal) {
+      const total = leads.length;
+      if (total === 0) {
+        return [
+          { name: 'Won', pct: 0, color: '#10b981' },
+          { name: 'Active', pct: 0, color: '#157cf3' },
+          { name: 'New', pct: 0, color: '#f59e0b' },
+        ];
+      }
+      const wonCount = leads.filter((l) => l.status === 'Won').length;
+      const newCount = leads.filter((l) => l.status === 'New Leads').length;
+      const activeCount = Math.max(0, total - wonCount - newCount);
+      const wonPct = Math.round((wonCount / total) * 100);
+      const activePct = Math.round((activeCount / total) * 100);
+      const newPct = Math.max(0, 100 - wonPct - activePct);
+      return [
+        { name: 'Won', pct: wonPct, color: '#10b981' },
+        { name: 'Active', pct: activePct, color: '#157cf3' },
+        { name: 'New', pct: newPct, color: '#f59e0b' },
+      ];
+    }
+
     const activeExtra = storedTenants.filter((t) => t.status === 'Active').length;
     const pendingExtra = storedTenants.filter((t) => t.status === 'Trialing').length;
     const suspendedExtra = storedTenants.filter((t) => t.status === 'Suspended').length;
@@ -227,44 +270,48 @@ export default function Dashboard({
       { name: 'Expired', pct: 16, color: '#157cf3' },
       { name: 'Pending', pct: 12 + (pendingExtra > 1 ? 0 : 0), color: '#f59e0b' },
     ];
-  }, [storedTenants]);
+  }, [isClientPortal, leads, storedTenants]);
 
-  // Recent Invoices (merged with live crm_leads_invoices)
+  // Recent Invoices (strictly isolated per tenant in client portal)
   const recentInvoicesRows = useMemo(() => {
-    const liveRows = storedInvoices.slice(0, 3).map((inv) => ({
+    const liveRows = storedInvoices.slice(0, isClientPortal ? 5 : 3).map((inv) => ({
       id: inv.id,
       customer: inv.companyName || inv.clientName,
       amount: inv.totalAmount,
       status: inv.status === 'Paid' ? 'Paid' : inv.status === 'Overdue' ? 'Overdue' : 'Pending',
       date: formatDateLabel(inv.dateIssued),
     }));
+    if (isClientPortal) return liveRows;
     const seen = new Set(liveRows.map((r) => r.id));
     const merged = [
       ...liveRows,
       ...DEFAULT_RECENT_INVOICES.filter((d) => !seen.has(d.id)),
     ];
     return merged.slice(0, 5);
-  }, [storedInvoices]);
+  }, [storedInvoices, isClientPortal]);
 
-  // Top Customers (merged with live Won/high-value leads)
+  // Top Customers (strictly isolated per tenant in client portal)
   const topCustomerRows = useMemo(() => {
     const liveTop = [...leads]
       .sort((a, b) => b.value - a.value)
-      .slice(0, 2)
+      .slice(0, isClientPortal ? 5 : 2)
       .map((lead, idx) => ({
         customer: lead.company || lead.name,
-        invoices: 340 - idx * 25,
+        invoices: isClientPortal
+          ? storedInvoices.filter((inv) => (inv.companyName || inv.clientName) === (lead.company || lead.name)).length
+          : 340 - idx * 25,
         revenue: lead.value,
       }));
+    if (isClientPortal) return liveTop;
     const seen = new Set(liveTop.map((r) => r.customer.toLowerCase()));
     const merged = [
       ...liveTop,
       ...DEFAULT_TOP_CUSTOMERS.filter((c) => !seen.has(c.customer.toLowerCase())),
     ];
     return merged.slice(0, 5);
-  }, [leads]);
+  }, [leads, isClientPortal, storedInvoices]);
 
-  // Recent Activities timeline (synthesizing live tasks, tickets, comms, invoices)
+  // Recent Activities timeline
   const recentActivityRows = useMemo(() => {
     const items: {
       id: string;
@@ -280,13 +327,21 @@ export default function Dashboard({
         text: `Invoice ${recentInvoicesRows[0].id} ${
           recentInvoicesRows[0].status === 'Paid' ? 'paid successfully' : 'generated for client'
         }`,
-        time: '2 mins ago',
+        time: isClientPortal ? 'Recent' : '2 mins ago',
         tone: 'green',
         icon: 'check',
       });
     }
 
-    if (storedTenants[0]) {
+    if (isClientPortal) {
+      items.push({
+        id: 'act-workspace',
+        text: `${workspaceName || 'Your workspace'} active (${branchesCount} ${branchesCount === 1 ? 'branch' : 'branches'})`,
+        time: 'Live',
+        tone: 'blue',
+        icon: 'tenant',
+      });
+    } else if (storedTenants[0]) {
       items.push({
         id: 'act-ten',
         text: `Tenant ${storedTenants[storedTenants.length - 1].name} active in cluster`,
@@ -305,40 +360,46 @@ export default function Dashboard({
     }
 
     const latestTicket = supportTickets[0];
-    items.push({
-      id: 'act-tkt',
-      text: latestTicket
-        ? `Support ticket #${latestTicket.id} ${latestTicket.status.toLowerCase()}`
-        : 'Support ticket #ST-1045 resolved',
-      time: '1 hour ago',
-      tone: 'purple',
-      icon: 'ticket',
-    });
+    if (latestTicket || !isClientPortal) {
+      items.push({
+        id: 'act-tkt',
+        text: latestTicket
+          ? `Support ticket #${latestTicket.id} ${latestTicket.status.toLowerCase()}`
+          : 'Support ticket #ST-1045 resolved',
+        time: isClientPortal ? 'Recent' : '1 hour ago',
+        tone: 'purple',
+        icon: 'ticket',
+      });
+    }
 
     const latestTask = tasks[0];
-    items.push({
-      id: 'act-tsk',
-      text: latestTask
-        ? `${latestTask.title} (${latestTask.assignedTo || 'Assigned'})`
-        : 'New task assigned to Rahul Sharma',
-      time: '2 hours ago',
-      tone: 'amber',
-      icon: 'task',
-    });
+    if (latestTask || !isClientPortal) {
+      items.push({
+        id: 'act-tsk',
+        text: latestTask
+          ? `${latestTask.title} (${latestTask.assignedTo || 'Assigned'})`
+          : 'New task assigned to Rahul Sharma',
+        time: isClientPortal ? 'Recent' : '2 hours ago',
+        tone: 'amber',
+        icon: 'task',
+      });
+    }
 
     const latestComm = commsLogs[0];
-    items.push({
-      id: 'act-usr',
-      text: latestComm
-        ? `${latestComm.type} dispatched to ${latestComm.recipient}`
-        : 'New user registered: rohit.kumar',
-      time: '3 hours ago',
-      tone: 'indigo',
-      icon: 'user',
-    });
+    if (latestComm || !isClientPortal) {
+      items.push({
+        id: 'act-usr',
+        text: latestComm
+          ? `${latestComm.type} dispatched to ${latestComm.recipient}`
+          : 'New user registered: rohit.kumar',
+        time: isClientPortal ? 'Recent' : '3 hours ago',
+        tone: 'indigo',
+        icon: 'user',
+      });
+    }
 
     return items.slice(0, 5);
-  }, [recentInvoicesRows, storedTenants, supportTickets, tasks, commsLogs]);
+  }, [recentInvoicesRows, storedTenants, supportTickets, tasks, commsLogs, isClientPortal, workspaceName, branchesCount]);
 
   const quickActionItems = [
     {
@@ -349,15 +410,17 @@ export default function Dashboard({
     },
     {
       id: 'qa-add-tenant',
-      label: userRole === 'Super Admin' ? 'Client Onboarding' : 'Add Lead',
-      icon: UserPlus,
+      label: isSuperAdminView ? 'Client Onboarding' : isClientPortal ? 'Branches' : 'Add Lead',
+      icon: isClientPortal ? Building2 : UserPlus,
       onClick: () => {
-        if (userRole === 'Super Admin') {
+        if (isSuperAdminView) {
           if (onClientOnboardingOpen) {
             onClientOnboardingOpen();
           } else {
             onNavigate('saas');
           }
+        } else if (isClientPortal) {
+          onNavigate('branches');
         } else {
           onNavigate('leads');
         }
@@ -396,10 +459,10 @@ export default function Dashboard({
         id="widget-kpi-row"
         className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
       >
-        {/* KPI 1: Total Tenants */}
+        {/* KPI 1: Total Tenants (HQ) / Total Leads (Client Portal) */}
         <div
           id="kpi-tenants"
-          onClick={() => onNavigate(userRole === 'Super Admin' ? 'saas' : 'leads')}
+          onClick={() => onNavigate(isSuperAdminView ? 'saas' : 'leads')}
           className="bg-white rounded-2xl border border-slate-200/70 shadow-[0_4px_18px_rgba(8,36,88,0.05)] p-4 relative overflow-hidden flex flex-col justify-between min-h-[116px] cursor-pointer hover:shadow-[0_8px_24px_rgba(11,116,240,0.12)] transition"
         >
           <div className="flex items-start gap-3.5 relative z-10">
@@ -408,7 +471,7 @@ export default function Dashboard({
             </div>
             <div className="min-w-0">
               <p className="text-[12px] font-medium text-slate-500 truncate">
-                Total Tenants
+                {isClientPortal ? 'Total Leads' : 'Total Tenants'}
               </p>
               <h3 className="text-2xl font-extrabold text-[#082458] tracking-tight tabular-nums mt-0.5">
                 {totalTenantsCount.toLocaleString('en-IN')}
@@ -418,7 +481,7 @@ export default function Dashboard({
 
           <div className="mt-3 relative z-10">
             <span className="inline-flex items-center gap-1 text-xs font-bold text-[#10b981] tabular-nums">
-              <span>↑</span> 12%
+              {isClientPortal ? 'Your workspace' : <><span>↑</span> 12%</>}
             </span>
           </div>
 
@@ -469,7 +532,7 @@ export default function Dashboard({
 
           <div className="mt-3 relative z-10">
             <span className="inline-flex items-center gap-1 text-xs font-bold text-[#10b981] tabular-nums">
-              <span>↑</span> 15%
+              {isClientPortal ? `${openTicketsCount} open tickets` : <><span>↑</span> 15%</>}
             </span>
           </div>
 
@@ -551,19 +614,23 @@ export default function Dashboard({
           </svg>
         </div>
 
-        {/* KPI 4: Active Subscriptions */}
+        {/* KPI 4: Active Subscriptions (HQ) / Active Branches (Client Portal) */}
         <div
           id="kpi-subscriptions"
-          onClick={() => onNavigate(userRole === 'Super Admin' ? 'saas' : 'leads')}
+          onClick={() => onNavigate(isClientPortal ? 'branches' : isSuperAdminView ? 'saas' : 'leads')}
           className="bg-white rounded-2xl border border-slate-200/70 shadow-[0_4px_18px_rgba(8,36,88,0.05)] p-4 relative overflow-hidden flex flex-col justify-between min-h-[116px] cursor-pointer hover:shadow-[0_8px_24px_rgba(105,43,224,0.12)] transition"
         >
           <div className="flex items-start gap-3.5 relative z-10">
             <div className="w-12 h-12 rounded-xl bg-[#f1eaff] text-[#692be0] flex items-center justify-center shrink-0">
-              <TrendingUp className="w-6 h-6" id="icon-active-subs" />
+              {isClientPortal ? (
+                <Building2 className="w-6 h-6" id="icon-active-subs" />
+              ) : (
+                <TrendingUp className="w-6 h-6" id="icon-active-subs" />
+              )}
             </div>
             <div className="min-w-0">
               <p className="text-[12px] font-medium text-slate-500 truncate">
-                Active Subscriptions
+                {isClientPortal ? 'Active Branches' : 'Active Subscriptions'}
               </p>
               <h3 className="text-2xl font-extrabold text-[#082458] tracking-tight tabular-nums mt-0.5">
                 {activeSubscriptionsCount.toLocaleString('en-IN')}
@@ -573,7 +640,7 @@ export default function Dashboard({
 
           <div className="mt-3 relative z-10">
             <span className="inline-flex items-center gap-1 text-xs font-bold text-[#10b981] tabular-nums">
-              <span>↑</span> 10%
+              {isClientPortal ? 'Manage branches' : <><span>↑</span> 10%</>}
             </span>
           </div>
 
@@ -817,7 +884,9 @@ export default function Dashboard({
         >
           <div className="bg-gradient-to-r from-[#041845] to-[#082458] text-white px-4 py-3 flex items-center gap-2">
             <PieChart className="w-4 h-4 text-[#16c2ff] shrink-0" />
-            <h3 className="text-sm font-bold tracking-tight">Subscription Status</h3>
+            <h3 className="text-sm font-bold tracking-tight">
+              {isClientPortal ? 'Lead Pipeline Status' : 'Subscription Status'}
+            </h3>
           </div>
 
           <div className="p-4 flex-1 flex items-center justify-center gap-4">
@@ -966,39 +1035,47 @@ export default function Dashboard({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
-                {recentInvoicesRows.map((inv) => (
-                  <tr
-                    key={inv.id}
-                    onClick={() => onNavigate('leads')}
-                    className="hover:bg-[#eef4fb]/60 transition cursor-pointer"
-                  >
-                    <td className="py-2.5 px-1.5 font-semibold text-[#082458] whitespace-nowrap tabular-nums">
-                      {inv.id}
-                    </td>
-                    <td className="py-2.5 px-1.5 text-slate-700 truncate max-w-[115px]">
-                      {inv.customer}
-                    </td>
-                    <td className="py-2.5 px-1.5 font-semibold text-[#082458] whitespace-nowrap tabular-nums">
-                      ₹ {inv.amount.toLocaleString('en-IN')}
-                    </td>
-                    <td className="py-2.5 px-1.5 whitespace-nowrap">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded-md text-[11px] font-semibold ${
-                          inv.status === 'Paid'
-                            ? 'bg-emerald-50 text-emerald-600'
-                            : inv.status === 'Overdue'
-                            ? 'bg-rose-50 text-rose-600'
-                            : 'bg-amber-50 text-amber-600'
-                        }`}
-                      >
-                        {inv.status}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-1.5 text-slate-500 whitespace-nowrap text-right tabular-nums">
-                      {inv.date}
+                {recentInvoicesRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-8 px-2 text-center text-xs text-slate-400">
+                      No invoices recorded in your workspace yet.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  recentInvoicesRows.map((inv) => (
+                    <tr
+                      key={inv.id}
+                      onClick={() => onNavigate('leads')}
+                      className="hover:bg-[#eef4fb]/60 transition cursor-pointer"
+                    >
+                      <td className="py-2.5 px-1.5 font-semibold text-[#082458] whitespace-nowrap tabular-nums">
+                        {inv.id}
+                      </td>
+                      <td className="py-2.5 px-1.5 text-slate-700 truncate max-w-[115px]">
+                        {inv.customer}
+                      </td>
+                      <td className="py-2.5 px-1.5 font-semibold text-[#082458] whitespace-nowrap tabular-nums">
+                        ₹ {inv.amount.toLocaleString('en-IN')}
+                      </td>
+                      <td className="py-2.5 px-1.5 whitespace-nowrap">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                            inv.status === 'Paid'
+                              ? 'bg-emerald-50 text-emerald-600'
+                              : inv.status === 'Overdue'
+                              ? 'bg-rose-50 text-rose-600'
+                              : 'bg-amber-50 text-amber-600'
+                          }`}
+                        >
+                          {inv.status}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-1.5 text-slate-500 whitespace-nowrap text-right tabular-nums">
+                        {inv.date}
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -1033,23 +1110,31 @@ export default function Dashboard({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
-                {topCustomerRows.map((row) => (
-                  <tr
-                    key={row.customer}
-                    onClick={() => onNavigate('leads')}
-                    className="hover:bg-[#eef4fb]/60 transition cursor-pointer"
-                  >
-                    <td className="py-2.5 px-2 font-medium text-[#082458] truncate max-w-[160px]">
-                      {row.customer}
-                    </td>
-                    <td className="py-2.5 px-2 text-slate-700 text-center tabular-nums">
-                      {row.invoices}
-                    </td>
-                    <td className="py-2.5 px-2 font-semibold text-[#082458] text-right whitespace-nowrap tabular-nums">
-                      ₹ {row.revenue.toLocaleString('en-IN')}
+                {topCustomerRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={3} className="py-8 px-2 text-center text-xs text-slate-400">
+                      Add leads in Lead &amp; Sales to see top customers here.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  topCustomerRows.map((row) => (
+                    <tr
+                      key={row.customer}
+                      onClick={() => onNavigate('leads')}
+                      className="hover:bg-[#eef4fb]/60 transition cursor-pointer"
+                    >
+                      <td className="py-2.5 px-2 font-medium text-[#082458] truncate max-w-[160px]">
+                        {row.customer}
+                      </td>
+                      <td className="py-2.5 px-2 text-slate-700 text-center tabular-nums">
+                        {row.invoices}
+                      </td>
+                      <td className="py-2.5 px-2 font-semibold text-[#082458] text-right whitespace-nowrap tabular-nums">
+                        ₹ {row.revenue.toLocaleString('en-IN')}
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -1097,7 +1182,9 @@ export default function Dashboard({
                         : act.icon === 'task'
                         ? 'tasks'
                         : act.icon === 'tenant'
-                        ? userRole === 'Super Admin'
+                        ? isClientPortal
+                          ? 'branches'
+                          : isSuperAdminView
                           ? 'saas'
                           : 'leads'
                         : 'leads'

@@ -8,12 +8,14 @@ import {
   AlertTriangle, Lock, EyeOff, Globe, Volume2, CloudLightning, Info, ArrowRight
 } from 'lucide-react';
 import { CommsLog, Lead, AccessControl } from '../types';
+import { getTenantStorageKey } from '../utils/tenantStorage';
 
 interface CommunicationManagerProps {
   commsLogs: CommsLog[];
   leads: Lead[];
   onAddCommLog: (log: Omit<CommsLog, 'id' | 'sentTime'>) => void;
   accessControl?: AccessControl;
+  tenantScope?: string;
 }
 
 type ModeTab = 'overview' | 'email' | 'mobile' | 'notifications' | 'automation' | 'cloud';
@@ -61,10 +63,19 @@ export default function CommunicationManager({
   commsLogs,
   leads,
   onAddCommLog,
-  accessControl
+  accessControl,
+  tenantScope
 }: CommunicationManagerProps) {
+  const isScopedClient = Boolean(tenantScope);
+  const emailCredsKey = getTenantStorageKey('crm_email_credentials', tenantScope);
+  const mockEmailsKey = getTenantStorageKey('crm_mock_emails', tenantScope);
+  const twilioConfigKey = getTenantStorageKey('crm_twilio_config', tenantScope);
+  const conversationsKey = getTenantStorageKey('crm_conversations', tenantScope);
+  const templatesKey = getTenantStorageKey('crm_notification_templates', tenantScope);
+  const workflowsKey = getTenantStorageKey('crm_workflows', tenantScope);
+
   // Extract permissions
-  const activeRole = accessControl?.role || 'Super Admin';
+  const activeRole = accessControl?.role || (isScopedClient ? 'Admin' : 'Super Admin');
   const hasCommsPermission = accessControl?.permissions?.manageComms !== false || activeRole === 'Super Admin';
 
   const [activeTab, setActiveTab] = useState<ModeTab>('overview');
@@ -78,24 +89,25 @@ export default function CommunicationManager({
 
   // 2. EMAIL INTEGRATION STATE
   const [activeEmailFolder, setActiveEmailFolder] = useState<EmailFolder>('inbox');
-  const [selectedEmailId, setSelectedEmailId] = useState<string>('EM-01');
+  const [selectedEmailId, setSelectedEmailId] = useState<string>(isScopedClient ? '' : 'EM-01');
   const [emailCredentials, setEmailCredentials] = useState(() => {
-    const saved = localStorage.getItem('crm_email_credentials');
+    const saved = localStorage.getItem(emailCredsKey);
     return saved ? JSON.parse(saved) : {
-      smtpHost: 'smtp.gmail.com',
+      smtpHost: isScopedClient ? '' : 'smtp.gmail.com',
       smtpPort: '587',
-      username: 'ekodecrux@gmail.com',
-      status: 'Connected' as 'Connected' | 'Disconnected' | 'Verifying'
+      username: isScopedClient ? '' : 'ekodecrux@gmail.com',
+      status: (isScopedClient ? 'Disconnected' : 'Connected') as 'Connected' | 'Disconnected' | 'Verifying'
     };
   });
 
   useEffect(() => {
-    localStorage.setItem('crm_email_credentials', JSON.stringify(emailCredentials));
-  }, [emailCredentials]);
+    localStorage.setItem(emailCredsKey, JSON.stringify(emailCredentials));
+  }, [emailCredentials, emailCredsKey]);
   
   const [mockEmails, setMockEmails] = useState<MockEmail[]>(() => {
-    const saved = localStorage.getItem('crm_mock_emails');
+    const saved = localStorage.getItem(mockEmailsKey);
     if (saved) return JSON.parse(saved);
+    if (isScopedClient) return [];
     return [
       {
         id: 'EM-01',
@@ -153,24 +165,25 @@ export default function CommunicationManager({
   const [mobileChannel, setMobileChannel] = useState<'SMS' | 'WhatsApp'>('WhatsApp');
   const [mobileMessageInput, setMobileMessageInput] = useState('');
   const [twilioConfig, setTwilioConfig] = useState(() => {
-    const saved = localStorage.getItem('crm_twilio_config');
+    const saved = localStorage.getItem(twilioConfigKey);
     return saved ? JSON.parse(saved) : {
-      accountSid: 'AC_MOCK_TWILIO_SID_FOR_DEMO_PURPOSES',
-      balance: '150.00',
-      number: '+1 (555) 019-2831',
-      whatsappMetaNumber: '+1 (555) 019-2831',
-      status: 'Active' as 'Active' | 'Inactive'
+      accountSid: isScopedClient ? '' : 'AC_MOCK_TWILIO_SID_FOR_DEMO_PURPOSES',
+      balance: isScopedClient ? '0.00' : '150.00',
+      number: isScopedClient ? '' : '+1 (555) 019-2831',
+      whatsappMetaNumber: isScopedClient ? '' : '+1 (555) 019-2831',
+      status: (isScopedClient ? 'Inactive' : 'Active') as 'Active' | 'Inactive'
     };
   });
 
   useEffect(() => {
-    localStorage.setItem('crm_twilio_config', JSON.stringify(twilioConfig));
-  }, [twilioConfig]);
+    localStorage.setItem(twilioConfigKey, JSON.stringify(twilioConfig));
+  }, [twilioConfig, twilioConfigKey]);
   
   // Real-time conversation states per lead in Mobile app
   const [conversations, setConversations] = useState<Record<string, { sender: string; text: string; time: string; type: 'incoming' | 'outgoing' }[]>>(() => {
-    const saved = localStorage.getItem('crm_conversations');
+    const saved = localStorage.getItem(conversationsKey);
     if (saved) return JSON.parse(saved);
+    if (isScopedClient) return {};
     return {
       'sid': [
         { sender: 'Siddharth Sen', text: 'Hey there! Just wanted to follow up on the custom quotes setup.', time: '09:12 AM', type: 'incoming' },
@@ -186,8 +199,9 @@ export default function CommunicationManager({
 
   // 4. NOTIFICATIONS STATE
   const [notificationTemplates, setNotificationTemplates] = useState<NotificationTemplate[]>(() => {
-    const saved = localStorage.getItem('crm_notification_templates');
+    const saved = localStorage.getItem(templatesKey);
     if (saved) return JSON.parse(saved);
+    if (isScopedClient) return [];
     return [
       { id: 'NT-01', name: 'Lead Qualified Welcome Alert', channel: 'Email', templateText: 'Hello {{name}}, welcome to ExpertCRM! Your dedicated Sales manager is {{sales_rep}}. We look forward to optimizing your business operations.' },
       { id: 'NT-02', name: 'Critical Support Priority SMS', channel: 'SMS', templateText: 'ALERT: Support ticket {{ticket_id}} is labeled High Priority. Support Agent will contact you on {{phone}} shortly.' },
@@ -199,8 +213,9 @@ export default function CommunicationManager({
 
   // 5. WORKFLOW AUTOMATION STATE
   const [workflows, setWorkflows] = useState<Workflow[]>(() => {
-    const saved = localStorage.getItem('crm_workflows');
+    const saved = localStorage.getItem(workflowsKey);
     if (saved) return JSON.parse(saved);
+    if (isScopedClient) return [];
     return [
       {
         id: 'WF-01',
@@ -249,20 +264,20 @@ export default function CommunicationManager({
 
   // Persistence effects
   useEffect(() => {
-    localStorage.setItem('crm_mock_emails', JSON.stringify(mockEmails));
-  }, [mockEmails]);
+    localStorage.setItem(mockEmailsKey, JSON.stringify(mockEmails));
+  }, [mockEmails, mockEmailsKey]);
 
   useEffect(() => {
-    localStorage.setItem('crm_conversations', JSON.stringify(conversations));
-  }, [conversations]);
+    localStorage.setItem(conversationsKey, JSON.stringify(conversations));
+  }, [conversations, conversationsKey]);
 
   useEffect(() => {
-    localStorage.setItem('crm_notification_templates', JSON.stringify(notificationTemplates));
-  }, [notificationTemplates]);
+    localStorage.setItem(templatesKey, JSON.stringify(notificationTemplates));
+  }, [notificationTemplates, templatesKey]);
 
   useEffect(() => {
-    localStorage.setItem('crm_workflows', JSON.stringify(workflows));
-  }, [workflows]);
+    localStorage.setItem(workflowsKey, JSON.stringify(workflows));
+  }, [workflows, workflowsKey]);
 
   // Handle active email selection change
   const currentEmail = mockEmails.find(e => e.id === selectedEmailId) || mockEmails[0];
@@ -1284,7 +1299,7 @@ export default function CommunicationManager({
                   <button 
                     type="button"
                     onClick={() => {
-                      localStorage.setItem('crm_twilio_config', JSON.stringify(twilioConfig));
+                      localStorage.setItem(twilioConfigKey, JSON.stringify(twilioConfig));
                     }}
                     className="px-2.5 py-1 bg-[#0b74f0] hover:bg-[#005be0] text-white rounded text-[10px] font-bold transition"
                   >

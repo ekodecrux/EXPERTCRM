@@ -1,13 +1,42 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { 
   CreditCard, ShieldCheck, Plus, Check, Search, DollarSign, 
   HelpCircle, Sparkles, Send, Coins, Users, Calendar, 
   Trash, Edit2, User, FileText, Printer, Shield, Eye, 
   TrendingUp, Wallet, ArrowUpRight, CheckCircle2, XCircle, 
-  Percent, Award, Sliders, ListFilter, AlertCircle, Bookmark, Briefcase
+  Percent, Award, Sliders, ListFilter, AlertCircle, Bookmark, Briefcase,
+  Fingerprint, Download, RefreshCw, Layers
 } from 'lucide-react';
-import { Employee } from '../types';
+import {
+  BiometricAttendanceRules,
+  BiometricPunchLog,
+  Department,
+  Employee,
+  EmployeeBiometricMapping,
+  EmployeeSalaryAdjustment,
+  MonthlyPayrollReport,
+  SalaryGrade,
+  ZKTecoDevice,
+} from '../types';
 import { INITIAL_EMPLOYEES } from '../initialData';
+import { getTenantStorageKey } from '../utils/tenantStorage';
+import BiometricAttendancePanel from './BiometricAttendancePanel';
+import DepartmentGradeManager from './DepartmentGradeManager';
+import {
+  DEFAULT_ATTENDANCE_RULES,
+  MONTHS_LIST,
+  computeDailyAttendanceForMonth,
+  computeMonthlyPayrollReports,
+  exportMonthlyPayrollCsv,
+  getDefaultBioPin,
+  toMonthKey,
+} from '../utils/biometricPayroll';
+import {
+  DEFAULT_DEPARTMENTS,
+  DEFAULT_SALARY_GRADES,
+  calculateGradeSalaryBreakdown,
+  resolveGradeForEmployee,
+} from '../utils/salaryStructure';
 
 interface PayrollManagerProps {
   employees: Employee[];
@@ -15,10 +44,11 @@ interface PayrollManagerProps {
   onDisburseAll: () => void;
   onUpdateEmployee: (emp: Employee) => void;
   onDeleteEmployee: (id: string) => void;
+  tenantScope?: string;
 }
 
 // Inner Tab structure
-type HRTab = 'roster' | 'attendance_leaves' | 'payroll_calc' | 'expenses' | 'performance';
+type HRTab = 'roster' | 'departments_grades' | 'attendance_leaves' | 'biometric_sync' | 'payroll_calc' | 'expenses' | 'performance';
 
 // Static / Durable storage interfaces
 interface LeaveRequest {
@@ -195,8 +225,30 @@ export default function PayrollManager({
   onAddEmployee,
   onDisburseAll,
   onUpdateEmployee,
-  onDeleteEmployee
+  onDeleteEmployee,
+  tenantScope
 }: PayrollManagerProps) {
+  const isScopedClient = Boolean(tenantScope);
+  const effectiveScope = tenantScope || 'hq';
+  const leavesKey = getTenantStorageKey('crm_hr_leaves', tenantScope);
+  const expensesKey = getTenantStorageKey('crm_hr_expenses', tenantScope);
+  const historyKey = getTenantStorageKey('crm_hr_history', tenantScope);
+  const zkDevicesKey = getTenantStorageKey('crm_zk_devices', tenantScope);
+  const zkPunchesKey = getTenantStorageKey('crm_zk_punches', tenantScope);
+  const zkMappingsKey = getTenantStorageKey('crm_zk_mappings', tenantScope);
+  const zkRulesKey = getTenantStorageKey('crm_zk_rules', tenantScope);
+  const zkAdjustmentsKey = getTenantStorageKey('crm_zk_adjustments', tenantScope);
+  const departmentsKey = getTenantStorageKey('crm_hr_departments', tenantScope);
+  const salaryGradesKey = getTenantStorageKey('crm_hr_grades', tenantScope);
+
+  const safeParse = <T,>(raw: string | null, fallback: T): T => {
+    if (!raw) return fallback;
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  };
   
   // Tabs & Views
   const [activeTab, setActiveTab] = useState<HRTab>('roster');
@@ -205,39 +257,70 @@ export default function PayrollManager({
   const [departmentFilter, setDepartmentFilter] = useState<string>('All');
 
   // Selected employee for deep analytics (Profile viewer, salary slip, performance)
-  const [selectedEmpId, setSelectedEmpId] = useState<string>(employees[0]?.id || 'EMP-01');
+  const [selectedEmpId, setSelectedEmpId] = useState<string>(employees[0]?.id || (isScopedClient ? '' : 'EMP-01'));
   const selectedEmp = employees.find(e => e.id === selectedEmpId) || employees[0];
-  const [leaveApplicantId, setLeaveApplicantId] = useState<string>(employees[0]?.id || 'EMP-01');
-  const [expenseApplicantId, setExpenseApplicantId] = useState<string>(employees[0]?.id || 'EMP-01');
+  const [leaveApplicantId, setLeaveApplicantId] = useState<string>(employees[0]?.id || (isScopedClient ? '' : 'EMP-01'));
+  const [expenseApplicantId, setExpenseApplicantId] = useState<string>(employees[0]?.id || (isScopedClient ? '' : 'EMP-01'));
 
   // Forms / Dialog controls
   const [isNewEmpOpen, setIsNewEmpOpen] = useState(false);
   const [isEditEmpOpen, setIsEditEmpOpen] = useState(false);
   const [isPayslipOpen, setIsPayslipOpen] = useState(false);
-  const [payslipMonth, setPayslipMonth] = useState<string>(() => {
-    return new Date().toLocaleString('en-US', { month: 'long' });
-  });
-  const [payslipYear, setPayslipYear] = useState<string>(() => {
-    return new Date().getFullYear().toString();
-  });
+  const [bioYear, setBioYear] = useState<number>(() => new Date().getFullYear());
+  const [bioMonthIdx, setBioMonthIdx] = useState<number>(() => new Date().getMonth());
+  const [applyBiometricPayroll, setApplyBiometricPayroll] = useState<boolean>(true);
+  const [isSyncingZK, setIsSyncingZK] = useState<boolean>(false);
+  const payslipMonth = MONTHS_LIST[bioMonthIdx];
+  const payslipYear = String(bioYear);
+  const setPayslipMonth = (monthName: string) => {
+    const idx = MONTHS_LIST.indexOf(monthName);
+    if (idx >= 0) setBioMonthIdx(idx);
+  };
+  const setPayslipYear = (yr: string) => {
+    const n = Number(yr);
+    if (Number.isFinite(n) && n >= 2020 && n <= 2099) setBioYear(n);
+  };
   const [isLeaveRequestOpen, setIsLeaveRequestOpen] = useState(false);
   const [isExpenseClaimOpen, setIsExpenseClaimOpen] = useState(false);
 
   // States with LocalStorage Persistence
-  const [leaves, setLeaves] = useState<LeaveRequest[]>(() => {
-    const saved = localStorage.getItem('crm_hr_leaves');
-    return saved ? JSON.parse(saved) : INITIAL_LEAVES;
-  });
+  const [leaves, setLeaves] = useState<LeaveRequest[]>(() =>
+    safeParse<LeaveRequest[]>(localStorage.getItem(leavesKey), isScopedClient ? [] : INITIAL_LEAVES)
+  );
 
-  const [expenses, setExpenses] = useState<ExpenseClaim[]>(() => {
-    const saved = localStorage.getItem('crm_hr_expenses');
-    return saved ? JSON.parse(saved) : INITIAL_EXPENSES;
-  });
+  const [expenses, setExpenses] = useState<ExpenseClaim[]>(() =>
+    safeParse<ExpenseClaim[]>(localStorage.getItem(expensesKey), isScopedClient ? [] : INITIAL_EXPENSES)
+  );
 
-  const [payrollHistory, setPayrollHistory] = useState<PayrollHistoryItem[]>(() => {
-    const saved = localStorage.getItem('crm_hr_history');
-    return saved ? JSON.parse(saved) : INITIAL_PAYROLL_HISTORY;
-  });
+  const [payrollHistory, setPayrollHistory] = useState<PayrollHistoryItem[]>(() =>
+    safeParse<PayrollHistoryItem[]>(localStorage.getItem(historyKey), isScopedClient ? [] : INITIAL_PAYROLL_HISTORY)
+  );
+
+  // ZKTeco Biometric Attendance states (strictly tenant-scoped)
+  const [zkDevices, setZkDevices] = useState<ZKTecoDevice[]>(() =>
+    safeParse<ZKTecoDevice[]>(localStorage.getItem(zkDevicesKey), [])
+  );
+  const [zkPunches, setZkPunches] = useState<BiometricPunchLog[]>(() =>
+    safeParse<BiometricPunchLog[]>(localStorage.getItem(zkPunchesKey), [])
+  );
+  const [zkMappings, setZkMappings] = useState<EmployeeBiometricMapping[]>(() =>
+    safeParse<EmployeeBiometricMapping[]>(localStorage.getItem(zkMappingsKey), [])
+  );
+  const [zkRules, setZkRules] = useState<BiometricAttendanceRules>(() => ({
+    ...DEFAULT_ATTENDANCE_RULES,
+    ...safeParse<Partial<BiometricAttendanceRules>>(localStorage.getItem(zkRulesKey), {}),
+  }));
+  const [zkAdjustments, setZkAdjustments] = useState<EmployeeSalaryAdjustment[]>(() =>
+    safeParse<EmployeeSalaryAdjustment[]>(localStorage.getItem(zkAdjustmentsKey), [])
+  );
+
+  // Departments & Grade-Based Salary Structure states (strictly tenant-scoped)
+  const [departments, setDepartments] = useState<Department[]>(() =>
+    safeParse<Department[]>(localStorage.getItem(departmentsKey), DEFAULT_DEPARTMENTS)
+  );
+  const [salaryGrades, setSalaryGrades] = useState<SalaryGrade[]>(() =>
+    safeParse<SalaryGrade[]>(localStorage.getItem(salaryGradesKey), DEFAULT_SALARY_GRADES)
+  );
 
   // Global Config for PF, ESI & Tax
   const [epfRate, setEpfRate] = useState<number>(12); // EPF rate: default 12% of basic
@@ -249,14 +332,16 @@ export default function PayrollManager({
   // 1. Employee Creation Form
   const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState('');
-  const [newDept, setNewDept] = useState('Sales & Growth');
-  const [newSalary, setNewSalary] = useState('90000');
-  const [newAllowance, setNewAllowance] = useState('6000');
+  const [newDept, setNewDept] = useState(() => departments[0]?.name || 'Sales & Growth');
+  const [newGradeId, setNewGradeId] = useState<string>(() => salaryGrades[2]?.id || salaryGrades[0]?.id || '');
+  const [newSalary, setNewSalary] = useState(() => String(salaryGrades[2]?.defaultSalary || 90000));
+  const [newAllowance, setNewAllowance] = useState(() => String(salaryGrades[2]?.defaultAllowance || 6000));
 
   // 2. Employee Edit Form
   const [editName, setEditName] = useState('');
   const [editRole, setEditRole] = useState('');
   const [editDept, setEditDept] = useState('Sales & Growth');
+  const [editGradeId, setEditGradeId] = useState<string>('');
   const [editSalary, setEditSalary] = useState(0);
   const [editAllowance, setEditAllowance] = useState(0);
 
@@ -282,21 +367,239 @@ export default function PayrollManager({
 
   // Syncs to Local Storage
   useEffect(() => {
-    localStorage.setItem('crm_hr_leaves', JSON.stringify(leaves));
-  }, [leaves]);
+    localStorage.setItem(leavesKey, JSON.stringify(leaves));
+  }, [leaves, leavesKey]);
 
   useEffect(() => {
-    localStorage.setItem('crm_hr_expenses', JSON.stringify(expenses));
-  }, [expenses]);
+    localStorage.setItem(expensesKey, JSON.stringify(expenses));
+  }, [expenses, expensesKey]);
 
   useEffect(() => {
-    localStorage.setItem('crm_hr_history', JSON.stringify(payrollHistory));
-  }, [payrollHistory]);
+    localStorage.setItem(historyKey, JSON.stringify(payrollHistory));
+  }, [payrollHistory, historyKey]);
+
+  useEffect(() => {
+    localStorage.setItem(departmentsKey, JSON.stringify(departments));
+  }, [departments, departmentsKey]);
+
+  useEffect(() => {
+    localStorage.setItem(salaryGradesKey, JSON.stringify(salaryGrades));
+  }, [salaryGrades, salaryGradesKey]);
+
+  useEffect(() => {
+    localStorage.setItem(zkDevicesKey, JSON.stringify(zkDevices));
+  }, [zkDevices, zkDevicesKey]);
+
+  useEffect(() => {
+    localStorage.setItem(zkPunchesKey, JSON.stringify(zkPunches.slice(-15000)));
+  }, [zkPunches, zkPunchesKey]);
+
+  useEffect(() => {
+    localStorage.setItem(zkMappingsKey, JSON.stringify(zkMappings));
+  }, [zkMappings, zkMappingsKey]);
+
+  useEffect(() => {
+    localStorage.setItem(zkRulesKey, JSON.stringify(zkRules));
+  }, [zkRules, zkRulesKey]);
+
+  useEffect(() => {
+    localStorage.setItem(zkAdjustmentsKey, JSON.stringify(zkAdjustments));
+  }, [zkAdjustments, zkAdjustmentsKey]);
 
   const triggerToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3000);
   };
+
+  // Deduplicated punch ingestion helper
+  const handleAddZKPunches = useCallback((incoming: BiometricPunchLog[]) => {
+    if (!incoming.length) return { added: 0, duplicates: 0 };
+    let added = 0;
+    let duplicates = 0;
+    setZkPunches((prev) => {
+      const seen = new Set(
+        prev.map((p) => `${p.deviceSerial}|${p.biometricUserId}|${p.timestamp}`)
+      );
+      const next = [...prev];
+      for (const item of incoming) {
+        const key = `${item.deviceSerial}|${item.biometricUserId}|${item.timestamp}`;
+        if (seen.has(key)) {
+          duplicates++;
+          continue;
+        }
+        seen.add(key);
+        next.push(item);
+        added++;
+      }
+      return next.slice(-15000);
+    });
+    return { added, duplicates };
+  }, []);
+
+  const handleClearMonthPunches = useCallback((monthKey: string) => {
+    setZkPunches((prev) => prev.filter((p) => !p.date.startsWith(monthKey)));
+    triggerToast(`Cleared synced biometric logs for ${monthKey}.`);
+  }, []);
+
+  // Synchronize live ADMS pushes & device status from backend
+  const syncZKFromServer = useCallback(async (silent = false) => {
+    if (!silent) setIsSyncingZK(true);
+    try {
+      const resp = await fetch(
+        `/api/zkteco/punches?tenantScope=${encodeURIComponent(effectiveScope)}`
+      );
+      if (!resp.ok) throw new Error('Sync request failed');
+      const data = await resp.json();
+      const serverPunches: BiometricPunchLog[] = Array.isArray(data.punches) ? data.punches : [];
+      const serverDevices: ZKTecoDevice[] = Array.isArray(data.devices) ? data.devices : [];
+
+      const pinMap = new Map<string, Employee>();
+      employees.forEach((emp, idx) => {
+        const custom = zkMappings.find((m) => m.employeeId === emp.id);
+        const pin = (custom?.biometricUserId || getDefaultBioPin(emp.id, idx)).toLowerCase();
+        pinMap.set(pin, emp);
+        pinMap.set(emp.id.toLowerCase(), emp);
+      });
+
+      const linkedPunches = serverPunches.map((p) => {
+        if (p.employeeId && p.employeeName) return p;
+        const emp = pinMap.get((p.biometricUserId || '').toLowerCase());
+        return emp ? { ...p, employeeId: emp.id, employeeName: emp.name } : p;
+      });
+
+      let addedCount = 0;
+      if (linkedPunches.length > 0) {
+        const res = handleAddZKPunches(linkedPunches);
+        addedCount = res.added;
+      }
+
+      if (serverDevices.length > 0) {
+        setZkDevices((prev) => {
+          const bySerial = new Map<string, ZKTecoDevice>(
+            prev.map((d) => [d.serialNumber.toUpperCase(), d])
+          );
+          for (const sd of serverDevices) {
+            const key = sd.serialNumber.toUpperCase();
+            const existing = bySerial.get(key);
+            bySerial.set(
+              key,
+              existing
+                ? {
+                    ...existing,
+                    status: sd.status,
+                    lastSyncAt: sd.lastSyncAt || existing.lastSyncAt,
+                    totalLogsSynced: Math.max(existing.totalLogsSynced || 0, sd.totalLogsSynced || 0),
+                  }
+                : sd
+            );
+          }
+          return Array.from(bySerial.values());
+        });
+      }
+
+      if (!silent) {
+        triggerToast(
+          addedCount > 0
+            ? `ZKTeco sync complete: ${addedCount} new punch record(s) imported.`
+            : `ZKTeco devices checked — all attendance records are up to date.`
+        );
+      }
+    } catch {
+      if (!silent) {
+        triggerToast('Could not reach ZKTeco sync endpoint. Showing locally saved records.');
+      }
+    } finally {
+      if (!silent) setIsSyncingZK(false);
+    }
+  }, [effectiveScope, employees, zkMappings, handleAddZKPunches]);
+
+  useEffect(() => {
+    void syncZKFromServer(true);
+    // Run once on mount or tenant switch
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveScope]);
+
+  // Derived daily attendance & monthly payroll reports
+  const dailyAttendanceRecords = useMemo(
+    () =>
+      computeDailyAttendanceForMonth(
+        employees,
+        zkPunches,
+        leaves,
+        zkMappings,
+        bioYear,
+        bioMonthIdx,
+        zkRules
+      ),
+    [employees, zkPunches, leaves, zkMappings, bioYear, bioMonthIdx, zkRules]
+  );
+
+  const monthlyPayrollReports = useMemo(
+    () =>
+      computeMonthlyPayrollReports(
+        employees,
+        zkPunches,
+        leaves,
+        zkMappings,
+        zkAdjustments,
+        bioYear,
+        bioMonthIdx,
+        zkRules,
+        { epfRate, esiRate, tdsRate, profTax },
+        applyBiometricPayroll,
+        salaryGrades
+      ),
+    [
+      employees,
+      zkPunches,
+      leaves,
+      zkMappings,
+      zkAdjustments,
+      bioYear,
+      bioMonthIdx,
+      zkRules,
+      epfRate,
+      esiRate,
+      tdsRate,
+      profTax,
+      applyBiometricPayroll,
+      salaryGrades,
+    ]
+  );
+
+  // Active department names (merges configured departments with any legacy employee department values)
+  const activeDepartmentNames = useMemo(() => {
+    const names = new Set<string>();
+    for (const d of departments) {
+      if (d.status === 'Active') names.add(d.name);
+    }
+    for (const e of employees) {
+      if (e.department) names.add(e.department);
+    }
+    return Array.from(names);
+  }, [departments, employees]);
+
+  const getAvailableGradesForDept = useCallback(
+    (deptName: string) => {
+      const dept = departments.find((d) => d.name === deptName);
+      return salaryGrades.filter(
+        (g) => g.status === 'Active' && (!g.departmentId || (dept && g.departmentId === dept.id))
+      );
+    },
+    [departments, salaryGrades]
+  );
+
+  const reportByEmpId = useMemo(() => {
+    const map = new Map<string, MonthlyPayrollReport>();
+    for (const r of monthlyPayrollReports) map.set(r.employeeId, r);
+    return map;
+  }, [monthlyPayrollReports]);
+
+  const currentMonthKey = toMonthKey(bioYear, bioMonthIdx);
+  const currentMonthPunchCount = useMemo(
+    () => zkPunches.filter((p) => p.date.startsWith(currentMonthKey)).length,
+    [zkPunches, currentMonthKey]
+  );
 
   // Safe Fallback Selection
   useEffect(() => {
@@ -311,60 +614,83 @@ export default function PayrollManager({
       setEditName(selectedEmp.name);
       setEditRole(selectedEmp.role);
       setEditDept(selectedEmp.department);
+      setEditGradeId(selectedEmp.gradeId || '');
       setEditSalary(selectedEmp.salary);
       setEditAllowance(selectedEmp.allowance);
     }
   }, [selectedEmp, isEditEmpOpen]);
 
   // ----------------------------------------------------
-  // Dynamic Calculations (Basic, HRA, PF, ESI, TDS)
+  // Dynamic Calculations (Grade-Aware Basic, HRA, PF, ESI, TDS)
   // ----------------------------------------------------
-  const calculateBreakdown = (grossSalary: number, allowanceAmt: number) => {
-    const basic = Math.round(grossSalary * 0.50); // Standard Basic is 50%
-    const hra = Math.round(grossSalary * 0.25); // HRA is 25%
-    const specialAllowance = Math.round(grossSalary * 0.25); // Special allowance is rest of Gross
-    
-    // PF 12% of Basic
-    const epfDeduction = Math.round(basic * (epfRate / 100));
-    
-    // ESI 0.75% of Gross
-    const esiDeduction = Math.round((grossSalary + allowanceAmt) * (esiRate / 100));
-    
-    // Simulated Tax/TDS rate based on customizable baseline
-    const tdsDeduction = Math.round((grossSalary + allowanceAmt) * (tdsRate / 100));
-    
-    // Total Deductions
-    const totalDeductions = epfDeduction + esiDeduction + tdsDeduction + profTax;
-    
-    // Net Salary
-    const calculatedNet = (grossSalary + allowanceAmt) - totalDeductions;
+  const globalStatutory = useMemo(
+    () => ({ epfRate, esiRate, tdsRate, profTax }),
+    [epfRate, esiRate, tdsRate, profTax]
+  );
 
+  const calculateBreakdown = (grossSalary: number, allowanceAmt: number, grade?: SalaryGrade) => {
+    const bd = calculateGradeSalaryBreakdown(grossSalary, allowanceAmt, grade, globalStatutory);
     return {
-      basic,
-      hra,
-      specialAllowance,
-      epfDeduction,
-      esiDeduction,
-      tdsDeduction,
-      profTax,
-      totalDeductions,
-      calculatedNet
+      basic: bd.basic,
+      hra: bd.hra,
+      specialAllowance: bd.specialAllowance,
+      epfDeduction: bd.epfDeduction,
+      esiDeduction: bd.esiDeduction,
+      tdsDeduction: bd.tdsDeduction,
+      profTax: bd.profTax,
+      totalDeductions: bd.totalDeductions,
+      calculatedNet: bd.netPay,
+      customComponents: bd.customComponents,
+      customEarningsTotal: bd.customEarningsTotal + bd.customAllowancesTotal,
+      customDeductionsTotal: bd.customDeductionsTotal,
+      epfRate: bd.epfRate,
+      esiRate: bd.esiRate,
+      tdsRate: bd.tdsRate,
+      isWithinScale: bd.isWithinScale,
+      scaleMessage: bd.scaleMessage,
     };
   };
 
-  // Selected Employee computed numbers
-  const selectBreakdown = selectedEmp 
-    ? calculateBreakdown(selectedEmp.salary, selectedEmp.allowance)
+  // Selected Employee computed numbers (powered by biometric + grade report when available)
+  const selectedReport = selectedEmp ? reportByEmpId.get(selectedEmp.id) : undefined;
+  const selectedEmpGrade = selectedEmp ? resolveGradeForEmployee(selectedEmp, salaryGrades) : undefined;
+  const selectBreakdown = selectedReport
+    ? {
+        basic: selectedReport.basic,
+        hra: selectedReport.hra,
+        specialAllowance: selectedReport.specialAllowance,
+        epfDeduction: selectedReport.epfDeduction,
+        esiDeduction: selectedReport.esiDeduction,
+        tdsDeduction: selectedReport.tdsDeduction,
+        profTax: selectedReport.profTax,
+        totalDeductions: selectedReport.totalDeductions,
+        calculatedNet: selectedReport.netPayable,
+      }
+    : selectedEmp
+    ? calculateBreakdown(selectedEmp.salary, selectedEmp.allowance, selectedEmpGrade)
     : { basic: 0, hra: 0, specialAllowance: 0, epfDeduction: 0, esiDeduction: 0, tdsDeduction: 0, profTax: 0, totalDeductions: 0, calculatedNet: 0 };
 
-  // Format Helper
-  const formatINR = (val: number) => `₹ ${val.toLocaleString('en-IN')}`;
+  const newEmpSelectedGrade = salaryGrades.find((g) => g.id === newGradeId);
+  const newEmpPreview = calculateGradeSalaryBreakdown(
+    Number(newSalary) || 0,
+    Number(newAllowance) || 0,
+    newEmpSelectedGrade,
+    globalStatutory
+  );
 
-  // Let's count some metrics
-  const totalRosterRevenue = employees.reduce((acc, emp) => {
-    const { calculatedNet } = calculateBreakdown(emp.salary, emp.allowance);
-    return acc + calculatedNet;
-  }, 0);
+  const editEmpSelectedGrade = salaryGrades.find((g) => g.id === editGradeId);
+  const editEmpPreview = calculateGradeSalaryBreakdown(
+    Number(editSalary) || 0,
+    Number(editAllowance) || 0,
+    editEmpSelectedGrade,
+    globalStatutory
+  );
+
+  // Format Helper
+  const formatINR = (val: number) => `${val < 0 ? '-' : ''}₹ ${Math.abs(Math.round(val)).toLocaleString('en-IN')}`;
+
+  // Let's count some metrics (biometric-adjusted net payroll when enabled)
+  const totalRosterRevenue = monthlyPayrollReports.reduce((acc, rep) => acc + rep.netPayable, 0);
 
   const unpaidCount = employees.filter(e => e.paidStatus === 'Unpaid').length;
 
@@ -377,15 +703,15 @@ export default function PayrollManager({
       return;
     }
 
-    const currentMonth = new Date().toLocaleString('en-US', { month: 'long', year: 'numeric' });
+    const currentMonth = `${MONTHS_LIST[bioMonthIdx]} ${bioYear}`;
     const todayStr = new Date().toISOString().split('T')[0];
 
-    // Compute gross total processed for paid employees
+    // Compute total processed net using biometric payroll reports
     const newlyDisbursedSum = employees
       .filter(e => e.paidStatus === 'Unpaid')
       .reduce((sum, e) => {
-        const { calculatedNet } = calculateBreakdown(e.salary, e.allowance);
-        return sum + calculatedNet;
+        const rep = reportByEmpId.get(e.id);
+        return sum + (rep ? rep.netPayable : calculateBreakdown(e.salary, e.allowance).calculatedNet);
       }, 0);
 
     // Call upstream trigger
@@ -399,7 +725,7 @@ export default function PayrollManager({
       totalAmountPaid: newlyDisbursedSum,
       employeesCount: unpaidCount,
       payoutMethod: "Interbank NACH API",
-      reconciledBy: "Super Admin (Roster Integrated)"
+      reconciledBy: isScopedClient ? "Workspace Admin" : "Super Admin (Roster Integrated)"
     };
 
     setPayrollHistory(prev => [historyItem, ...prev]);
@@ -515,51 +841,84 @@ export default function PayrollManager({
     e.preventDefault();
     if (!newName || !newRole) return;
 
-    const sal = Number(newSalary) || 50000;
-    const allow = Number(newAllowance) || 4000;
-    
-    // Use the dynamic calculator to initialize deductions and netPay right away
-    const breakdown = calculateBreakdown(sal, allow);
+    const sal = Math.max(0, Number(newSalary) || 50000);
+    const allow = Math.max(0, Number(newAllowance) || 0);
+    const chosenGrade = salaryGrades.find((g) => g.id === newGradeId);
+    const breakdown = calculateGradeSalaryBreakdown(sal, allow, chosenGrade, globalStatutory);
 
     onAddEmployee({
       name: newName,
       role: newRole,
       department: newDept,
+      gradeId: chosenGrade?.id,
+      gradeName: chosenGrade?.name,
       attendance: 'Present',
       salary: sal,
       allowance: allow,
-      deduction: breakdown.totalDeductions
+      deduction: breakdown.totalDeductions,
     });
 
     setNewName('');
     setNewRole('');
-    setNewSalary('90000');
-    setNewAllowance('6000');
+    setNewSalary(String(chosenGrade?.defaultSalary || 90000));
+    setNewAllowance(String(chosenGrade?.defaultAllowance || 6000));
     setIsNewEmpOpen(false);
-    triggerToast(`Registered new staff "${newName}" successfully!`);
+    triggerToast(
+      `Registered "${newName}" in ${newDept}${chosenGrade ? ` (${chosenGrade.code} — ${chosenGrade.name})` : ''}!`
+    );
   };
 
   const handleEditEmployeeSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedEmp) return;
 
-    const sal = Number(editSalary) || 50000;
-    const allow = Number(editAllowance) || 4000;
-    const breakdown = calculateBreakdown(sal, allow);
+    const sal = Math.max(0, Number(editSalary) || 50000);
+    const allow = Math.max(0, Number(editAllowance) || 0);
+    const chosenGrade = salaryGrades.find((g) => g.id === editGradeId);
+    const breakdown = calculateGradeSalaryBreakdown(sal, allow, chosenGrade, globalStatutory);
 
     onUpdateEmployee({
       ...selectedEmp,
       name: editName,
       role: editRole,
       department: editDept,
+      gradeId: chosenGrade?.id,
+      gradeName: chosenGrade?.name,
       salary: sal,
       allowance: allow,
       deduction: breakdown.totalDeductions,
-      netPay: breakdown.calculatedNet
+      netPay: breakdown.netPay,
     });
 
     setIsEditEmpOpen(false);
-    triggerToast(`Employee parameters updated successfully!`);
+    triggerToast(`Employee profile & grade salary structure updated!`);
+  };
+
+  const handleRenameDepartmentAcrossEmployees = (oldName: string, newName: string) => {
+    employees.forEach((emp) => {
+      if (emp.department === oldName) {
+        onUpdateEmployee({ ...emp, department: newName });
+      }
+    });
+    if (departmentFilter === oldName) setDepartmentFilter(newName);
+    if (newDept === oldName) setNewDept(newName);
+  };
+
+  const handleApplyGradeToEmployees = (grade: SalaryGrade) => {
+    let updatedCount = 0;
+    employees.forEach((emp) => {
+      if (emp.gradeId === grade.id) {
+        const bd = calculateGradeSalaryBreakdown(emp.salary, emp.allowance, grade, globalStatutory);
+        onUpdateEmployee({
+          ...emp,
+          gradeName: grade.name,
+          deduction: bd.totalDeductions,
+          netPay: bd.netPay,
+        });
+        updatedCount++;
+      }
+    });
+    triggerToast(`Synced ${updatedCount} employee(s) with updated grade "${grade.code}".`);
   };
 
   const handleDeleteEmployeeSecure = (id: string, name: string) => {
@@ -661,6 +1020,15 @@ export default function PayrollManager({
           >
             <Users className="w-3.5 h-3.5" /> Employee Management
           </button>
+
+          <button 
+            onClick={() => setActiveTab('departments_grades')}
+            className={`flex-1 sm:flex-none px-3.5 py-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+              activeTab === 'departments_grades' ? 'bg-white text-[#082458] shadow-xxs' : 'text-slate-500 hover:text-[#082458]'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5 text-[#0b74f0]" /> Depts & Grades ({salaryGrades.length})
+          </button>
           
           <button 
             onClick={() => setActiveTab('attendance_leaves')}
@@ -669,6 +1037,15 @@ export default function PayrollManager({
             }`}
           >
             <Calendar className="w-3.5 h-3.5" /> Leaves & Attendance
+          </button>
+
+          <button 
+            onClick={() => setActiveTab('biometric_sync')}
+            className={`flex-1 sm:flex-none px-3.5 py-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+              activeTab === 'biometric_sync' ? 'bg-white text-[#082458] shadow-xxs' : 'text-slate-500 hover:text-[#082458]'
+            }`}
+          >
+            <Fingerprint className="w-3.5 h-3.5 text-[#0b74f0]" /> Biometric Sync ({zkDevices.length})
           </button>
 
           <button 
@@ -707,7 +1084,7 @@ export default function PayrollManager({
           <div className="flex items-center gap-2">
             <span className="text-xl font-black text-[#082458]">{employees.length} Members</span>
           </div>
-          <span className="text-[9.5px] text-emerald-500 mt-1 block font-medium">● System in sync with LocalStorage</span>
+          <span className="text-[9.5px] text-emerald-500 mt-1 block font-medium">● {zkDevices.length} ZKTeco device(s) • {currentMonthPunchCount} punches</span>
         </div>
 
         <div className="bg-white p-4 rounded-xl border border-slate-100 shadow-xxs">
@@ -719,7 +1096,7 @@ export default function PayrollManager({
             <span className="text-[10px] text-slate-400 font-semibold">Active Today</span>
           </div>
           <div className="w-full bg-slate-100 h-1 rounded-full mt-2 overflow-hidden">
-            <div className="bg-emerald-500 h-full" style={{ width: `${(employees.filter(e => e.attendance === 'Present').length / employees.length) * 100}%` }}></div>
+            <div className="bg-emerald-500 h-full" style={{ width: `${employees.length > 0 ? (employees.filter(e => e.attendance === 'Present').length / employees.length) * 100 : 0}%` }}></div>
           </div>
         </div>
 
@@ -782,18 +1159,12 @@ export default function PayrollManager({
                 </div>
               </div>
 
-              {/* Department Tabs Bar */}
+              {/* Dynamic Department Tabs Bar */}
               <div className="flex items-center gap-1.5 overflow-x-auto pb-2 border-b border-slate-100 my-2 text-xs no-scrollbar">
                 <span className="text-[10px] font-extrabold text-slate-400 uppercase shrink-0">Department:</span>
                 {[
                   { id: 'All', label: 'All Departments' },
-                  { id: 'Sales & Growth', label: 'Sales & Growth' },
-                  { id: 'Operations', label: 'Operations & Field' },
-                  { id: 'Telephony & Calling', label: 'Telephony & Calling' },
-                  { id: 'Customer Delivery', label: 'Customer Delivery' },
-                  { id: 'Engineering & IT', label: 'Engineering & IT' },
-                  { id: 'Human Resources', label: 'Human Resources' },
-                  { id: 'Accounts & Finance', label: 'Accounts & Finance' }
+                  ...activeDepartmentNames.map((name) => ({ id: name, label: name })),
                 ].map(dept => {
                   const count = dept.id === 'All' 
                     ? employees.length 
@@ -817,6 +1188,13 @@ export default function PayrollManager({
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('departments_grades')}
+                  className="px-2 py-1 rounded-lg text-[10px] font-bold whitespace-nowrap text-[#0b74f0] bg-[#eef4fb] hover:bg-[#dceafb] border border-[#0b74f0]/20 cursor-pointer shrink-0"
+                >
+                  + Manage
+                </button>
               </div>
 
               {/* Filters toolbar */}
@@ -883,7 +1261,15 @@ export default function PayrollManager({
                             <span className="text-[10px] text-slate-400">{emp.role}</span>
                           </td>
                           <td className="p-3 text-slate-700">
-                            <strong>{emp.department}</strong>
+                            <strong className="block">{emp.department}</strong>
+                            {(() => {
+                              const grd = resolveGradeForEmployee(emp, salaryGrades);
+                              return grd ? (
+                                <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-[#eef4fb] text-[#0b74f0] font-mono font-black text-[9px]">
+                                  {grd.code} • {grd.name}
+                                </span>
+                              ) : null;
+                            })()}
                           </td>
                           <td className="p-3">
                             <select
@@ -956,8 +1342,13 @@ export default function PayrollManager({
                   </div>
                   <h3 className="font-extrabold text-[#082458] text-sm">{selectedEmp.name}</h3>
                   <span className="text-[10px] text-slate-400 font-bold block uppercase tracking-wider">{selectedEmp.role}</span>
-                  <div className="mt-2 flex justify-center gap-1.5">
+                  <div className="mt-2 flex flex-wrap justify-center gap-1.5">
                     <span className="px-2 py-0.5 bg-slate-100 text-slate-600 rounded text-[9.5px] font-black">{selectedEmp.department}</span>
+                    {selectedEmpGrade && (
+                      <span className="px-2 py-0.5 bg-[#eef4fb] text-[#0b74f0] rounded text-[9.5px] font-black font-mono">
+                        {selectedEmpGrade.code} • {selectedEmpGrade.name}
+                      </span>
+                    )}
                     <span className={`px-2 py-0.5 rounded text-[9.5px] font-black ${
                       selectedEmp.attendance === 'Present' ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-500'
                     }`}>
@@ -1039,6 +1430,21 @@ export default function PayrollManager({
             </div>
           </div>
         </div>
+      )}
+
+      {/* ===================== TAB 1B: DEPARTMENTS & GRADE SALARY STRUCTURE ===================== */}
+      {activeTab === 'departments_grades' && (
+        <DepartmentGradeManager
+          departments={departments}
+          grades={salaryGrades}
+          employees={employees}
+          globalStatutory={globalStatutory}
+          onUpdateDepartments={setDepartments}
+          onRenameDepartmentAcrossEmployees={handleRenameDepartmentAcrossEmployees}
+          onUpdateGrades={setSalaryGrades}
+          onApplyGradeToEmployees={handleApplyGradeToEmployees}
+          onToast={triggerToast}
+        />
       )}
 
       {/* ===================== TAB 2: LEAVES & ATTENDANCE TRACKING ===================== */}
@@ -1180,41 +1586,167 @@ export default function PayrollManager({
         </div>
       )}
 
+      {/* ===================== TAB 2B: BIOMETRIC SYNC (ZKTECO) ===================== */}
+      {activeTab === 'biometric_sync' && (
+        <BiometricAttendancePanel
+          tenantScope={effectiveScope}
+          employees={employees}
+          devices={zkDevices}
+          punches={zkPunches}
+          mappings={zkMappings}
+          rules={zkRules}
+          adjustments={zkAdjustments}
+          dailyRecords={dailyAttendanceRecords}
+          selectedYear={bioYear}
+          selectedMonthIdx={bioMonthIdx}
+          onChangePeriod={(y, m) => {
+            setBioYear(y);
+            setBioMonthIdx(m);
+          }}
+          onUpdateDevices={setZkDevices}
+          onAddPunches={handleAddZKPunches}
+          onClearMonthPunches={handleClearMonthPunches}
+          onUpdateMappings={setZkMappings}
+          onUpdateRules={setZkRules}
+          onUpdateAdjustments={setZkAdjustments}
+          onSyncFromServer={() => syncZKFromServer(false)}
+          isSyncing={isSyncingZK}
+          onToast={triggerToast}
+        />
+      )}
+
       {/* ===================== TAB 3: SALARY BREAKDOWN & PAYROLL ===================== */}
       {activeTab === 'payroll_calc' && (
         <div className="space-y-6">
           
-          <div className="bg-white p-4 rounded-xl border border-slate-100 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+          <div className="bg-white p-4 rounded-xl border border-slate-100 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
             <div>
               <h3 className="text-sm font-black text-[#082458] uppercase">Monthly Payroll Processing Command</h3>
-              <p className="text-xs text-slate-400">Run calculations, verify PF/ESI/TDS tax allocations, and initiate direct payouts to staff.</p>
+              <p className="text-xs text-slate-400">
+                Auto-calculated from ZKTeco attendance logs, working days, late arrivals, overtime, leaves, salary adjustments, and PF/ESI/TDS taxes.
+              </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={bioMonthIdx}
+                onChange={(e) => setBioMonthIdx(Number(e.target.value))}
+                className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-bold text-[#082458]"
+              >
+                {MONTHS_LIST.map((m, idx) => (
+                  <option key={m} value={idx}>{m}</option>
+                ))}
+              </select>
+              <select
+                value={bioYear}
+                onChange={(e) => setBioYear(Number(e.target.value))}
+                className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-bold text-[#082458]"
+              >
+                {[2024, 2025, 2026, 2027, 2028].map((y) => (
+                  <option key={y} value={y}>{y}</option>
+                ))}
+              </select>
+              <button
+                onClick={() => syncZKFromServer(false)}
+                disabled={isSyncingZK}
+                className="px-3 py-1.5 bg-[#eef4fb] hover:bg-[#dce8f8] text-[#082458] border border-[#0b74f0]/20 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-[#0b74f0] ${isSyncingZK ? 'animate-spin' : ''}`} />
+                Sync ZKTeco
+              </button>
+              <button
+                onClick={() => exportMonthlyPayrollCsv(monthlyPayrollReports, MONTHS_LIST[bioMonthIdx], bioYear)}
+                disabled={monthlyPayrollReports.length === 0}
+                className="px-3 py-1.5 bg-[#041845] hover:bg-[#082458] text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" /> Export Report (CSV)
+              </button>
               <button
                 onClick={handleProcessPayrollLedger}
-                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-sm transition animate-pulse"
+                className="px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-sm transition cursor-pointer"
               >
-                <Coins className="w-4 h-4" /> Run Monthly Payroll (Bulk Disburse)
+                <Coins className="w-4 h-4" /> Bulk Disburse ({unpaidCount})
               </button>
+            </div>
+          </div>
+
+          {/* Monthly Biometric Payroll Summary Strip */}
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+            <div className="bg-white p-3.5 rounded-xl border border-slate-100 shadow-xxs">
+              <span className="text-[9.5px] font-black uppercase text-slate-400 block">Overtime Payable</span>
+              <span className="text-base font-black font-mono text-emerald-600">
+                +{formatINR(monthlyPayrollReports.reduce((s, r) => s + r.overtimePay, 0))}
+              </span>
+              <span className="text-[9.5px] text-slate-400 block">
+                {monthlyPayrollReports.reduce((s, r) => s + r.totalOvertimeHours, 0).toFixed(1)} total OT hrs
+              </span>
+            </div>
+            <div className="bg-white p-3.5 rounded-xl border border-slate-100 shadow-xxs">
+              <span className="text-[9.5px] font-black uppercase text-slate-400 block">Absence / Leave Ded.</span>
+              <span className="text-base font-black font-mono text-rose-600">
+                -{formatINR(monthlyPayrollReports.reduce((s, r) => s + r.absenceDeduction + r.unpaidLeaveDeduction, 0))}
+              </span>
+              <span className="text-[9.5px] text-slate-400 block">
+                {monthlyPayrollReports.reduce((s, r) => s + r.absentDays + r.unpaidLeaveDays, 0)} absent/LWP days
+              </span>
+            </div>
+            <div className="bg-white p-3.5 rounded-xl border border-slate-100 shadow-xxs">
+              <span className="text-[9.5px] font-black uppercase text-slate-400 block">Late Arrival Ded.</span>
+              <span className="text-base font-black font-mono text-amber-600">
+                -{formatINR(monthlyPayrollReports.reduce((s, r) => s + r.lateDeduction, 0))}
+              </span>
+              <span className="text-[9.5px] text-slate-400 block">
+                {monthlyPayrollReports.reduce((s, r) => s + r.lateDays, 0)} late check-ins
+              </span>
+            </div>
+            <div className="bg-white p-3.5 rounded-xl border border-slate-100 shadow-xxs">
+              <span className="text-[9.5px] font-black uppercase text-slate-400 block">Salary Adjustments</span>
+              <span className={`text-base font-black font-mono ${monthlyPayrollReports.reduce((s, r) => s + r.salaryAdjustment, 0) >= 0 ? 'text-[#0b74f0]' : 'text-rose-600'}`}>
+                {monthlyPayrollReports.reduce((s, r) => s + r.salaryAdjustment, 0) >= 0 ? '+' : ''}
+                {formatINR(monthlyPayrollReports.reduce((s, r) => s + r.salaryAdjustment, 0))}
+              </span>
+              <span className="text-[9.5px] text-slate-400 block">Bonuses / recoveries</span>
+            </div>
+            <div className="bg-[#041845] p-3.5 rounded-xl text-white shadow-xxs">
+              <span className="text-[9.5px] font-black uppercase text-[#16c2ff] block">Total Net Payable</span>
+              <span className="text-base font-black font-mono text-emerald-400">
+                {formatINR(totalRosterRevenue)}
+              </span>
+              <span className="text-[9.5px] text-slate-300 block">
+                {MONTHS_LIST[bioMonthIdx]} {bioYear}
+              </span>
             </div>
           </div>
 
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
             
             {/* PF, ESI & Tax Rules Slider Config Box */}
-            <div className="xl:col-span-4 bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+            <div className="xl:col-span-3 bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-4">
               <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
                 <Sliders className="w-4 h-4 text-rose-500" />
-                <h4 className="text-xs font-black uppercase text-[#082458] tracking-wider">PF, ESI & Tax Percentage Config</h4>
+                <h4 className="text-xs font-black uppercase text-[#082458] tracking-wider">PF, ESI & Tax Config</h4>
               </div>
 
+              <label className="flex items-start gap-2 p-2.5 rounded-xl bg-[#eef4fb] border border-[#0b74f0]/20 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={applyBiometricPayroll}
+                  onChange={(e) => setApplyBiometricPayroll(e.target.checked)}
+                  className="mt-0.5 accent-[#0b74f0]"
+                />
+                <span className="text-[10.5px] font-bold text-[#082458] leading-snug">
+                  Apply Biometric Attendance & Leave Adjustments
+                  <span className="block text-[9.5px] font-medium text-slate-500 mt-0.5">
+                    Includes OT pay, absence, late, unpaid leave deductions & monthly adjustments.
+                  </span>
+                </span>
+              </label>
+
               <div className="space-y-3.5 text-xs text-slate-600">
-                
                 {/* EPF Rule Slider */}
                 <div>
                   <div className="flex justify-between mb-1 font-bold">
-                    <span>EPF Contribution (on Basic 50%)</span>
+                    <span>EPF (on Basic 50%)</span>
                     <span className="text-rose-600 font-mono">{epfRate}%</span>
                   </div>
                   <input 
@@ -1223,13 +1755,12 @@ export default function PayrollManager({
                     onChange={(e) => setEpfRate(Number(e.target.value))}
                     className="w-full accent-rose-600"
                   />
-                  <span className="text-[9px] text-slate-400">EPF calculations default to 12.0% under regional labor rules.</span>
                 </div>
 
                 {/* ESI Rule Slider */}
                 <div>
                   <div className="flex justify-between mb-1 font-bold">
-                    <span>ESI Contribution (on Gross)</span>
+                    <span>ESI (on Gross)</span>
                     <span className="text-rose-600 font-mono">{esiRate}%</span>
                   </div>
                   <input 
@@ -1238,13 +1769,12 @@ export default function PayrollManager({
                     onChange={(e) => setEsiRate(Number(e.target.value))}
                     className="w-full accent-rose-600"
                   />
-                  <span className="text-[9px] text-slate-400">ESIC coverage premium default is 0.75% for industrial employees.</span>
                 </div>
 
                 {/* TDS Rule Slider */}
                 <div>
                   <div className="flex justify-between mb-1 font-bold">
-                    <span>default TDS Baseline (Income Tax)</span>
+                    <span>TDS Tax Baseline</span>
                     <span className="text-rose-600 font-mono">{tdsRate}%</span>
                   </div>
                   <input 
@@ -1253,14 +1783,13 @@ export default function PayrollManager({
                     onChange={(e) => setTdsRate(Number(e.target.value))}
                     className="w-full accent-rose-600"
                   />
-                  <span className="text-[9px] text-slate-400">Source withholding defaults to 10.0% standard slab rate.</span>
                 </div>
 
                 {/* Profession Tax fixed */}
                 <div>
                   <div className="flex justify-between mb-1 font-bold">
-                    <span>Fixed Professional Tax (PT)</span>
-                    <span className="text-[#082458] font-mono">₹ {profTax} (Monthly)</span>
+                    <span>Professional Tax (PT)</span>
+                    <span className="text-[#082458] font-mono">₹ {profTax}</span>
                   </div>
                   <input 
                     type="number" 
@@ -1268,37 +1797,47 @@ export default function PayrollManager({
                     onChange={(e) => setProfTax(Number(e.target.value))}
                     className="w-full text-xs p-1.5 border border-slate-205 rounded-lg bg-slate-50"
                   />
-                  <span className="text-[9px] text-slate-400">Fixed deduction mandated under state municipal guidelines.</span>
                 </div>
-
               </div>
 
-              <div className="bg-amber-50 text-amber-800 p-3 rounded-lg text-[10px] leading-relaxed border border-amber-100 flex items-start gap-1.5">
-                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                <span>
-                  Adjusting these inputs will recalculate deductions and net pay calculations for slips and histories in real-time.
-                </span>
-              </div>
+              {currentMonthPunchCount === 0 && (
+                <div className="bg-amber-50 text-amber-800 p-3 rounded-lg text-[10px] leading-relaxed border border-amber-100 space-y-1.5">
+                  <div className="flex items-start gap-1.5">
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      No ZKTeco punches synced for {MONTHS_LIST[bioMonthIdx]} {bioYear} yet. Absence deductions remain paused until punches are synced.
+                    </span>
+                  </div>
+                  <button
+                    onClick={() => setActiveTab('biometric_sync')}
+                    className="text-[#0b74f0] font-bold underline cursor-pointer"
+                  >
+                    Open Biometric Sync (ZKTeco) →
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Calculations and Breakdown Table wrapper */}
-            <div className="xl:col-span-8 bg-white p-4 rounded-2xl border border-slate-100 shadow-xs space-y-4">
+            <div className="xl:col-span-9 bg-white p-4 rounded-2xl border border-slate-100 shadow-xs space-y-4">
               <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
                 <div>
-                  <h4 className="text-xs font-black uppercase text-[#082458] tracking-wider">Salary Computation Ledger</h4>
-                  <span className="text-[10px] text-slate-400">Displaying {filteredEmployeesOnTerms.length} of {employees.length} employees ({departmentFilter === 'All' ? 'All Departments' : departmentFilter})</span>
+                  <h4 className="text-xs font-black uppercase text-[#082458] tracking-wider">
+                    Salary Computation Ledger — {MONTHS_LIST[bioMonthIdx]} {bioYear}
+                  </h4>
+                  <span className="text-[10px] text-slate-400">
+                    Displaying {filteredEmployeesOnTerms.length} of {employees.length} employees ({departmentFilter === 'All' ? 'All Departments' : departmentFilter})
+                  </span>
                 </div>
-                <div className="flex items-center gap-2 w-full sm:w-auto">
-                  <div className="relative w-full sm:w-48">
-                    <Search className="absolute left-2.5 top-2.5 w-3 h-3 text-slate-400" />
-                    <input
-                      type="text"
-                      placeholder="Search employee or role..."
-                      value={searchTerm}
-                      onChange={(e) => setSearchTerm(e.target.value)}
-                      className="text-xs p-1.5 pl-7 bg-slate-50 border border-slate-205 rounded-lg w-full focus:bg-white"
-                    />
-                  </div>
+                <div className="relative w-full sm:w-52">
+                  <Search className="absolute left-2.5 top-2.5 w-3 h-3 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Search employee or role..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    className="text-xs p-1.5 pl-7 bg-slate-50 border border-slate-205 rounded-lg w-full focus:bg-white"
+                  />
                 </div>
               </div>
               
@@ -1306,51 +1845,104 @@ export default function PayrollManager({
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 text-slate-500 font-extrabold uppercase text-[8.5px] border-b border-slate-200">
                     <tr>
-                      <th className="p-3">Employee</th>
-                      <th className="p-3">Gross Base</th>
-                      <th className="p-3">HRA / Basic</th>
-                      <th className="p-3">PF ({epfRate}%)</th>
-                      <th className="p-3">ESI ({esiRate}%)</th>
-                      <th className="p-3">TDS Tax ({tdsRate}%)</th>
-                      <th className="p-3 font-semibold text-[#082458] text-right">Net Payout</th>
-                      <th className="p-3 text-center">Status</th>
-                      <th className="p-3 text-right">Payslip</th>
+                      <th className="p-2.5">Employee / PIN</th>
+                      <th className="p-2.5">Attendance (W/P/L/HD/A)</th>
+                      <th className="p-2.5">Gross Base</th>
+                      <th className="p-2.5">OT Pay (+)</th>
+                      <th className="p-2.5">Attend. Ded. (-)</th>
+                      <th className="p-2.5">Adj. (±)</th>
+                      <th className="p-2.5">PF/ESI/TDS/PT</th>
+                      <th className="p-2.5 font-semibold text-[#082458] text-right">Net Payable</th>
+                      <th className="p-2.5 text-center">Status</th>
+                      <th className="p-2.5 text-right">Payslip</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-medium">
                     {filteredEmployeesOnTerms.map(emp => {
-                      const calculations = calculateBreakdown(emp.salary, emp.allowance);
+                      const rep = reportByEmpId.get(emp.id);
+                      const fallback = calculateBreakdown(emp.salary, emp.allowance);
+                      const netPay = rep ? rep.netPayable : fallback.calculatedNet;
+                      const statDed = rep ? rep.statutoryDeductions : fallback.totalDeductions;
+                      const attendDed = rep ? rep.attendanceDeductions : 0;
+                      const otPay = rep ? rep.overtimePay : 0;
+                      const adj = rep ? rep.salaryAdjustment : 0;
                       return (
                         <tr key={emp.id} className="hover:bg-slate-50/50">
-                          <td className="p-3">
+                          <td className="p-2.5">
                             <span className="font-extrabold text-[#082458] block">{emp.name}</span>
-                            <span className="text-[10px] text-slate-400 font-mono">{emp.id}</span>
+                            <span className="text-[9.5px] text-slate-400 font-mono block">
+                              {emp.id}{rep?.biometricUserId ? ` • PIN ${rep.biometricUserId}` : ''}
+                            </span>
+                            {rep?.gradeCode && (
+                              <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded bg-[#eef4fb] text-[#0b74f0] font-mono font-bold text-[8.5px]">
+                                {rep.gradeCode} • {rep.gradeName}
+                              </span>
+                            )}
                           </td>
-                          <td className="p-3 font-mono text-slate-600 font-semibold">{formatINR(emp.salary)}</td>
-                          <td className="p-3 text-slate-500 font-mono text-xxs">
-                            <span>B: {formatINR(calculations.basic)}</span>
-                            <span className="block">H: {formatINR(calculations.hra)}</span>
+                          <td className="p-2.5">
+                            {rep ? (
+                              <div className="space-y-0.5">
+                                <div className="flex flex-wrap gap-1 text-[9px] font-bold font-mono">
+                                  <span className="px-1 py-0.5 rounded bg-slate-100 text-slate-600">W:{rep.workingDays}</span>
+                                  <span className="px-1 py-0.5 rounded bg-emerald-50 text-emerald-700">P:{rep.presentDays}</span>
+                                  <span className="px-1 py-0.5 rounded bg-amber-50 text-amber-700">L:{rep.lateDays}</span>
+                                  {rep.halfDays > 0 && (
+                                    <span className="px-1 py-0.5 rounded bg-orange-50 text-orange-700">HD:{rep.halfDays}</span>
+                                  )}
+                                  <span className="px-1 py-0.5 rounded bg-rose-50 text-rose-700">A:{rep.absentDays}</span>
+                                </div>
+                                {(rep.paidLeaveDays > 0 || rep.unpaidLeaveDays > 0 || rep.totalOvertimeHours > 0) && (
+                                  <span className="text-[9px] text-slate-400 block">
+                                    Lv: {rep.paidLeaveDays}P/{rep.unpaidLeaveDays}U • OT: {rep.totalOvertimeHours.toFixed(1)}h
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-[10px] text-slate-400">—</span>
+                            )}
                           </td>
-                          <td className="p-3 text-rose-500 font-mono">-{formatINR(calculations.epfDeduction)}</td>
-                          <td className="p-3 text-rose-500 font-mono">-{formatINR(calculations.esiDeduction)}</td>
-                          <td className="p-3 text-rose-400 font-mono">-{formatINR(calculations.tdsDeduction)}</td>
-                          <td className="p-3 font-mono font-black text-[#082458] text-right text-emerald-600">
-                            {formatINR(calculations.calculatedNet)}
+                          <td className="p-2.5 font-mono text-slate-600 font-semibold">
+                            {formatINR(emp.salary)}
+                            {emp.allowance > 0 && (
+                              <span className="block text-[9px] text-emerald-600">+{formatINR(emp.allowance)} alw</span>
+                            )}
                           </td>
-                          <td className="p-3 text-center">
+                          <td className="p-2.5 font-mono text-emerald-600 font-semibold">
+                            {otPay > 0 ? `+${formatINR(otPay)}` : '—'}
+                          </td>
+                          <td className="p-2.5 font-mono text-rose-600">
+                            {attendDed > 0 ? `-${formatINR(attendDed)}` : '—'}
+                            {rep && (rep.absenceDeduction > 0 || rep.unpaidLeaveDeduction > 0 || rep.lateDeduction > 0) && (
+                              <span className="block text-[8.5px] text-slate-400">
+                                {rep.absenceDeduction > 0 ? `A:${Math.round(rep.absenceDeduction)} ` : ''}
+                                {rep.unpaidLeaveDeduction > 0 ? `U:${Math.round(rep.unpaidLeaveDeduction)} ` : ''}
+                                {rep.lateDeduction > 0 ? `L:${Math.round(rep.lateDeduction)}` : ''}
+                              </span>
+                            )}
+                          </td>
+                          <td className={`p-2.5 font-mono font-semibold ${adj > 0 ? 'text-[#0b74f0]' : adj < 0 ? 'text-rose-500' : 'text-slate-400'}`}>
+                            {adj !== 0 ? `${adj > 0 ? '+' : ''}${formatINR(adj)}` : '—'}
+                          </td>
+                          <td className="p-2.5 text-rose-500 font-mono">
+                            -{formatINR(statDed)}
+                          </td>
+                          <td className="p-2.5 font-mono font-black text-emerald-600 text-right">
+                            {formatINR(netPay)}
+                          </td>
+                          <td className="p-2.5 text-center">
                             <span className={`inline-block px-1.5 py-0.5 rounded text-[8.5px] font-black uppercase tracking-wider ${
                               emp.paidStatus === 'Paid' ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'
                             }`}>
                               {emp.paidStatus}
                             </span>
                           </td>
-                          <td className="p-3 text-right" onClick={(e) => e.stopPropagation()}>
+                          <td className="p-2.5 text-right" onClick={(e) => e.stopPropagation()}>
                             <button
                               onClick={() => {
                                 setSelectedEmpId(emp.id);
                                 setIsPayslipOpen(true);
                               }}
-                              className="px-2.5 py-1 bg-[#041845] hover:bg-[#082458] text-white rounded-lg text-[10.5px] font-bold inline-flex items-center gap-1 shadow-sm transition"
+                              className="px-2.5 py-1 bg-[#041845] hover:bg-[#082458] text-white rounded-lg text-[10.5px] font-bold inline-flex items-center gap-1 shadow-sm transition cursor-pointer"
                               title="Print Statement"
                             >
                               <Printer className="w-3.5 h-3.5" />
@@ -1360,6 +1952,13 @@ export default function PayrollManager({
                         </tr>
                       );
                     })}
+                    {filteredEmployeesOnTerms.length === 0 && (
+                      <tr>
+                        <td colSpan={10} className="p-6 text-center text-slate-400 text-xs">
+                          No employees match the current filter.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1677,10 +2276,10 @@ export default function PayrollManager({
 
       {/* ===================== MODAL 1: CREATE RECRUIT PERSONNEL ===================== */}
       {isNewEmpOpen && (
-        <div className="fixed inset-0 bg-[#031338]/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 border border-slate-100 shadow-2xl relative">
+        <div className="fixed inset-0 bg-[#031338]/60 backdrop-blur-xs flex items-center justify-center z-50 p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-xl w-full p-6 border border-slate-100 shadow-2xl relative my-8 max-h-[92vh] overflow-y-auto">
             <h3 className="text-sm font-black text-[#082458] uppercase tracking-tight mb-1">Recruit New Employee</h3>
-            <p className="text-xs text-slate-400 mb-4">Complete physical coordinates to log personnel listings into the active registry.</p>
+            <p className="text-xs text-slate-400 mb-4">Complete physical coordinates, department mapping, and grade salary structure to register personnel.</p>
 
             <form onSubmit={handleCreateEmployeeSubmit} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1708,55 +2307,160 @@ export default function PayrollManager({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">Department Mapping</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider">Department Mapping</label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsNewEmpOpen(false);
+                        setActiveTab('departments_grades');
+                      }}
+                      className="text-[9.5px] font-bold text-[#0b74f0] hover:underline cursor-pointer"
+                    >
+                      + Manage Depts
+                    </button>
+                  </div>
                   <select 
                     className="w-full border border-slate-205 rounded-lg p-2 text-xs bg-white focus:outline-none"
                     value={newDept}
-                    onChange={(e) => setNewDept(e.target.value)}
+                    onChange={(e) => {
+                      const nextDept = e.target.value;
+                      setNewDept(nextDept);
+                      const avail = getAvailableGradesForDept(nextDept);
+                      if (newGradeId && !avail.some((g) => g.id === newGradeId)) {
+                        setNewGradeId(avail[0]?.id || '');
+                        if (avail[0]) {
+                          setNewSalary(String(avail[0].defaultSalary));
+                          setNewAllowance(String(avail[0].defaultAllowance));
+                        }
+                      }
+                    }}
                   >
-                    <option value="Sales & Growth">Sales & Growth</option>
-                    <option value="Operations">Operations</option>
-                    <option value="Telephony & Calling">Telephony & Calling</option>
-                    <option value="Customer Delivery">Customer Delivery</option>
-                    <option value="Engineering & IT">Engineering & IT</option>
-                    <option value="Human Resources">Human Resources</option>
-                    <option value="Accounts & Finance">Accounts & Finance</option>
+                    {activeDepartmentNames.map((deptName) => (
+                      <option key={deptName} value={deptName}>{deptName}</option>
+                    ))}
                   </select>
                 </div>
                 <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider">Employee Grade / Scale</label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsNewEmpOpen(false);
+                        setActiveTab('departments_grades');
+                      }}
+                      className="text-[9.5px] font-bold text-[#0b74f0] hover:underline cursor-pointer"
+                    >
+                      Configure Grades
+                    </button>
+                  </div>
+                  <select
+                    className="w-full border border-[#0b74f0]/40 rounded-lg p-2 text-xs bg-[#eef4fb]/50 font-bold text-[#082458] focus:outline-none"
+                    value={newGradeId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setNewGradeId(id);
+                      const picked = salaryGrades.find((g) => g.id === id);
+                      if (picked) {
+                        setNewSalary(String(picked.defaultSalary));
+                        setNewAllowance(String(picked.defaultAllowance));
+                      }
+                    }}
+                  >
+                    <option value="">Custom (No Grade Assigned)</option>
+                    {getAvailableGradesForDept(newDept).map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.code} — {g.name} ({formatINR(g.minSalary)}–{formatINR(g.maxSalary)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
                   <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">Monthly Cost/Salary (INR base)</label>
                   <input 
-                    type="number" required
-                    className="w-full border border-slate-205 rounded-lg p-2 text-xs"
+                    type="number" required min={0}
+                    className="w-full border border-slate-205 rounded-lg p-2 text-xs font-mono"
                     placeholder="e.g. 85000"
                     value={newSalary}
                     onChange={(e) => setNewSalary(e.target.value)}
                   />
+                  {newEmpSelectedGrade && (
+                    <span className={`text-[9.5px] mt-1 block font-semibold ${newEmpPreview.isWithinScale ? 'text-slate-400' : 'text-amber-600'}`}>
+                      {newEmpPreview.isWithinScale
+                        ? `Pay scale: ${formatINR(newEmpSelectedGrade.minSalary)} – ${formatINR(newEmpSelectedGrade.maxSalary)}`
+                        : `⚠ ${newEmpPreview.scaleMessage}`}
+                    </span>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">Initial Monthly Allowances (Travel, Food)</label>
+                  <input 
+                    type="number" min={0}
+                    className="w-full border border-slate-205 rounded-lg p-2 text-xs font-mono"
+                    placeholder="e.g. 5000"
+                    value={newAllowance}
+                    onChange={(e) => setNewAllowance(e.target.value)}
+                  />
                 </div>
               </div>
 
-              <div>
-                <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">Initial Monthly Allowances (Travel, Food)</label>
-                <input 
-                  type="number"
-                  className="w-full border border-slate-205 rounded-lg p-2 text-xs"
-                  placeholder="e.g. 5000"
-                  value={newAllowance}
-                  onChange={(e) => setNewAllowance(e.target.value)}
-                />
+              {/* Live Grade Salary Breakdown Preview */}
+              <div className="bg-[#eef4fb] border border-[#0b74f0]/20 rounded-xl p-3 space-y-2 text-[11px]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[9.5px] font-black uppercase tracking-wider text-[#082458]">
+                    {newEmpSelectedGrade
+                      ? `${newEmpSelectedGrade.code} Salary Structure Preview`
+                      : 'Standard Salary Breakdown Preview'}
+                  </span>
+                  <span className="font-mono font-black text-emerald-700 text-xs">
+                    Est. Net: {formatINR(newEmpPreview.netPay)}/mo
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-[10px]">
+                  <div className="bg-white rounded-lg p-1.5 border border-slate-200/80">
+                    <span className="text-slate-400 block font-bold">Basic ({newEmpSelectedGrade?.basicPercent ?? 50}%)</span>
+                    <span className="font-mono font-extrabold text-[#082458]">{formatINR(newEmpPreview.basic)}</span>
+                  </div>
+                  <div className="bg-white rounded-lg p-1.5 border border-slate-200/80">
+                    <span className="text-slate-400 block font-bold">HRA ({newEmpSelectedGrade?.hraPercent ?? 25}%)</span>
+                    <span className="font-mono font-extrabold text-[#082458]">{formatINR(newEmpPreview.hra)}</span>
+                  </div>
+                  <div className="bg-white rounded-lg p-1.5 border border-slate-200/80">
+                    <span className="text-slate-400 block font-bold">Allow. & Earn</span>
+                    <span className="font-mono font-extrabold text-emerald-700">
+                      +{formatINR(newEmpPreview.baseAllowance + newEmpPreview.customEarningsTotal + newEmpPreview.customAllowancesTotal)}
+                    </span>
+                  </div>
+                  <div className="bg-white rounded-lg p-1.5 border border-slate-200/80">
+                    <span className="text-slate-400 block font-bold">Total Ded.</span>
+                    <span className="font-mono font-extrabold text-rose-600">-{formatINR(newEmpPreview.totalDeductions)}</span>
+                  </div>
+                </div>
+                {newEmpPreview.customComponents.length > 0 && (
+                  <p className="text-[9.5px] text-slate-500">
+                    Includes grade components:{' '}
+                    {newEmpPreview.customComponents
+                      .map((c) => `${c.name} (${c.kind === 'deduction' ? '-' : '+'}${formatINR(c.amount)})`)
+                      .join(', ')}
+                  </p>
+                )}
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                 <button 
                   type="button" 
                   onClick={() => setIsNewEmpOpen(false)}
-                  className="px-4 py-2 border border-slate-205 text-slate-700 bg-white hover:bg-slate-50 rounded-lg text-xs font-bold transition"
+                  className="px-4 py-2 border border-slate-205 text-slate-700 bg-white hover:bg-slate-50 rounded-lg text-xs font-bold transition cursor-pointer"
                 >
                   Discard
                 </button>
                 <button 
                   type="submit"
-                  className="px-5 py-2 bg-rose-600 text-white hover:bg-rose-700 rounded-lg text-xs font-bold transition shadow-sm"
+                  className="px-5 py-2 bg-rose-600 text-white hover:bg-rose-700 rounded-lg text-xs font-bold transition shadow-sm cursor-pointer"
                 >
                   Confirm Registration
                 </button>
@@ -1768,10 +2472,10 @@ export default function PayrollManager({
 
       {/* ===================== MODAL 2: EDIT PERSONNEL Baseline Parameters ===================== */}
       {isEditEmpOpen && selectedEmp && (
-        <div className="fixed inset-0 bg-[#031338]/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 border border-slate-105 shadow-2xl relative">
+        <div className="fixed inset-0 bg-[#031338]/60 backdrop-blur-xs flex items-center justify-center z-50 p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-xl w-full p-6 border border-slate-105 shadow-2xl relative my-8 max-h-[92vh] overflow-y-auto">
             <h3 className="text-sm font-black text-[#082458] uppercase tracking-tight mb-1">Edit Employee Profile</h3>
-            <p className="text-xs text-slate-400 mb-4">Modify structural configuration mapping for {selectedEmp.name}.</p>
+            <p className="text-xs text-slate-400 mb-4">Modify department, salary grade structure, and compensation for {selectedEmp.name}.</p>
 
             <form onSubmit={handleEditEmployeeSubmit} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1803,41 +2507,82 @@ export default function PayrollManager({
                     value={editDept}
                     onChange={(e) => setEditDept(e.target.value)}
                   >
-                    <option value="Sales & Growth">Sales & Growth</option>
-                    <option value="Operations">Operations</option>
-                    <option value="Telephony & Calling">Telephony & Calling</option>
-                    <option value="Customer Delivery">Customer Delivery</option>
-                    <option value="Engineering & IT">Engineering & IT</option>
-                    <option value="Human Resources">Human Resources</option>
-                    <option value="Accounts & Finance">Accounts & Finance</option>
+                    {activeDepartmentNames.map((deptName) => (
+                      <option key={deptName} value={deptName}>{deptName}</option>
+                    ))}
                   </select>
                 </div>
                 <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider">Employee Grade / Scale</label>
+                    {editEmpSelectedGrade && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditSalary(editEmpSelectedGrade.defaultSalary);
+                          setEditAllowance(editEmpSelectedGrade.defaultAllowance);
+                        }}
+                        className="text-[9.5px] font-bold text-[#0b74f0] hover:underline cursor-pointer"
+                      >
+                        Apply Grade Defaults
+                      </button>
+                    )}
+                  </div>
+                  <select
+                    className="w-full border border-[#0b74f0]/40 rounded-lg p-2 text-xs bg-[#eef4fb]/50 font-bold text-[#082458]"
+                    value={editGradeId}
+                    onChange={(e) => setEditGradeId(e.target.value)}
+                  >
+                    <option value="">Custom (No Grade Assigned)</option>
+                    {getAvailableGradesForDept(editDept).map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.code} — {g.name} ({formatINR(g.minSalary)}–{formatINR(g.maxSalary)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
                   <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">Gross Salary Base (INR)</label>
                   <input 
-                    type="number" required
-                    className="w-full border border-slate-205 rounded-lg p-2 text-xs"
+                    type="number" required min={0}
+                    className="w-full border border-slate-205 rounded-lg p-2 text-xs font-mono"
                     value={editSalary}
                     onChange={(e) => setEditSalary(Number(e.target.value))}
+                  />
+                  {editEmpSelectedGrade && (
+                    <span className={`text-[9.5px] mt-1 block font-semibold ${editEmpPreview.isWithinScale ? 'text-slate-400' : 'text-amber-600'}`}>
+                      {editEmpPreview.isWithinScale
+                        ? `Pay scale: ${formatINR(editEmpSelectedGrade.minSalary)} – ${formatINR(editEmpSelectedGrade.maxSalary)}`
+                        : `⚠ ${editEmpPreview.scaleMessage}`}
+                    </span>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">Reinsurance/Travel Allowance (Month-to-date)</label>
+                  <input 
+                    type="number" required min={0}
+                    className="w-full border border-slate-205 rounded-lg p-2 text-xs font-mono"
+                    value={editAllowance}
+                    onChange={(e) => setEditAllowance(Number(e.target.value))}
                   />
                 </div>
               </div>
 
-              <div>
-                <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-wider mb-1">Reinsurance/Travel Allowance (Month-to-date)</label>
-                <input 
-                  type="number" required
-                  className="w-full border border-slate-205 rounded-lg p-2 text-xs"
-                  value={editAllowance}
-                  onChange={(e) => setEditAllowance(Number(e.target.value))}
-                />
+              <div className="bg-[#eef4fb] border border-[#0b74f0]/20 rounded-xl p-2.5 flex items-center justify-between text-xs">
+                <span className="font-bold text-[#082458]">
+                  Est. Monthly Net ({editEmpSelectedGrade ? `${editEmpSelectedGrade.code}` : 'Standard'})
+                </span>
+                <span className="font-mono font-black text-emerald-700">{formatINR(editEmpPreview.netPay)}</span>
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                 <button 
                   type="button" 
                   onClick={() => setIsEditEmpOpen(false)}
-                  className="px-4 py-2 border border-slate-205 text-slate-700 bg-white hover:bg-slate-50 rounded-lg text-xs font-bold transition"
+                  className="px-4 py-2 border border-slate-205 text-slate-700 bg-white hover:bg-slate-50 rounded-lg text-xs font-bold transition cursor-pointer"
                 >
                   Discard
                 </button>
@@ -1914,15 +2659,49 @@ export default function PayrollManager({
                   <span className="text-[9px] font-extrabold uppercase text-slate-400 block">Recipient Worker Detail:</span>
                   <span className="font-bold text-[#082458] text-sm block">{selectedEmp.name}</span>
                   <span className="text-[10.5px] text-slate-500 font-medium">{selectedEmp.role}</span>
-                  <span className="text-[10.5px] text-slate-500 block">Department: {selectedEmp.department}</span>
+                  <span className="text-[10.5px] text-slate-500 block">
+                    Department: {selectedEmp.department}
+                    {selectedReport?.gradeCode ? ` • Grade: ${selectedReport.gradeCode} (${selectedReport.gradeName})` : ''}
+                  </span>
                 </div>
                 <div>
                   <span className="text-[9px] font-extrabold uppercase text-slate-400 block text-right">Payment Coordinates:</span>
                   <p className="text-right text-[#082458] font-mono font-bold block mt-0.5">Reference ID: {selectedEmp.id}-CY9</p>
                   <p className="text-right text-slate-500">Method: Instant IMPS NEFT Transfer</p>
-                  <p className="text-right font-black text-emerald-600 uppercase text-[9px]">Status: Reconciled & Paid</p>
+                  <p className="text-right font-black text-emerald-600 uppercase text-[9px]">Status: {selectedEmp.paidStatus || 'Reconciled & Paid'}</p>
                 </div>
               </div>
+
+              {/* Biometric Attendance Summary Band */}
+              {selectedReport && (
+                <div className="bg-[#eef4fb] border border-[#0b74f0]/20 rounded-xl p-3">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[9.5px] font-black uppercase tracking-wider text-[#082458] flex items-center gap-1">
+                      <Fingerprint className="w-3.5 h-3.5 text-[#0b74f0]" /> Biometric Attendance Summary ({payslipMonth} {payslipYear})
+                    </span>
+                    <span className="text-[9.5px] font-mono text-slate-500">
+                      PIN: {selectedReport.biometricUserId}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 sm:grid-cols-8 gap-2 text-center">
+                    {[
+                      { label: 'Working', val: selectedReport.workingDays, cls: 'text-[#082458]' },
+                      { label: 'Present', val: selectedReport.presentDays, cls: 'text-emerald-700' },
+                      { label: 'Late', val: selectedReport.lateDays, cls: 'text-amber-700' },
+                      { label: 'Half Day', val: selectedReport.halfDays, cls: 'text-orange-700' },
+                      { label: 'Absent', val: selectedReport.absentDays, cls: 'text-rose-700' },
+                      { label: 'Paid Lv', val: selectedReport.paidLeaveDays, cls: 'text-[#0b74f0]' },
+                      { label: 'Unpaid Lv', val: selectedReport.unpaidLeaveDays, cls: 'text-rose-600' },
+                      { label: 'OT Hrs', val: selectedReport.totalOvertimeHours.toFixed(1), cls: 'text-emerald-700' },
+                    ].map((cell) => (
+                      <div key={cell.label} className="bg-white rounded-lg p-1.5 border border-slate-200/80">
+                        <span className="text-[8.5px] uppercase font-bold text-slate-400 block">{cell.label}</span>
+                        <span className={`text-xs font-black font-mono ${cell.cls}`}>{cell.val}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Structured calculations breakdown table */}
               <div className="grid grid-cols-2 gap-5 pt-1">
@@ -1931,17 +2710,17 @@ export default function PayrollManager({
                   <span className="text-[9.5px] font-black text-slate-400 uppercase tracking-wider block border-b border-slate-100 pb-1">Component Earnings</span>
                   
                   <div className="flex justify-between font-medium">
-                    <span>Basic Salary (50% baseline)</span>
+                    <span>Basic Salary ({selectedEmpGrade?.basicPercent ?? 50}%)</span>
                     <span className="font-mono">{formatINR(selectBreakdown.basic)}</span>
                   </div>
 
                   <div className="flex justify-between font-medium">
-                    <span>House Rent allowance (HRA) (25%)</span>
+                    <span>House Rent allowance (HRA) ({selectedEmpGrade?.hraPercent ?? 25}%)</span>
                     <span className="font-mono">{formatINR(selectBreakdown.hra)}</span>
                   </div>
 
                   <div className="flex justify-between font-medium">
-                    <span>Special Allowance (25%)</span>
+                    <span>Special Allowance ({selectedEmpGrade?.specialPercent ?? 25}%)</span>
                     <span className="font-mono">{formatINR(selectBreakdown.specialAllowance)}</span>
                   </div>
 
@@ -1950,28 +2729,57 @@ export default function PayrollManager({
                     <span className="font-mono">+{formatINR(selectedEmp.allowance)}</span>
                   </div>
 
+                  {(selectedReport?.customComponentsBreakdown || [])
+                    .filter((c) => c.kind !== 'deduction')
+                    .map((c, idx) => (
+                      <div key={`${c.name}-${idx}`} className="flex justify-between font-medium text-emerald-700">
+                        <span>{c.name}</span>
+                        <span className="font-mono">+{formatINR(c.amount)}</span>
+                      </div>
+                    ))}
+
+                  {(selectedReport?.overtimePay || 0) > 0 && (
+                    <div className="flex justify-between font-medium text-emerald-700">
+                      <span>Overtime Pay ({selectedReport?.totalOvertimeHours.toFixed(1)} hrs)</span>
+                      <span className="font-mono">+{formatINR(selectedReport?.overtimePay || 0)}</span>
+                    </div>
+                  )}
+
+                  {(selectedReport?.salaryAdjustment || 0) > 0 && (
+                    <div className="flex justify-between font-medium text-[#0b74f0]">
+                      <span>Adjustment / Bonus</span>
+                      <span className="font-mono">+{formatINR(selectedReport?.salaryAdjustment || 0)}</span>
+                    </div>
+                  )}
+
                   <div className="border-t border-slate-200 pt-1.5 flex justify-between font-bold text-[#082458] bg-slate-50 px-2 py-1 rounded">
                     <span>Gross Earnings Sum</span>
-                    <span className="font-mono">{formatINR(selectedEmp.salary + selectedEmp.allowance)}</span>
+                    <span className="font-mono">
+                      {formatINR(
+                        selectedReport
+                          ? selectedReport.adjustedGross
+                          : selectedEmp.salary + selectedEmp.allowance
+                      )}
+                    </span>
                   </div>
                 </div>
 
                 {/* Deductions */}
                 <div className="space-y-2 border-l border-slate-100 pl-4">
-                  <span className="text-[9.5px] font-black text-slate-400 uppercase tracking-wider block border-b border-slate-100 pb-1">Statutory Deductions</span>
+                  <span className="text-[9.5px] font-black text-slate-400 uppercase tracking-wider block border-b border-slate-100 pb-1">Statutory & Attendance Deductions</span>
                   
                   <div className="flex justify-between text-slate-600">
-                    <span>Employee Provident Fund ({epfRate}%)</span>
+                    <span>Employee Provident Fund ({selectedReport?.epfRateApplied ?? epfRate}%)</span>
                     <span className="font-mono">-{formatINR(selectBreakdown.epfDeduction)}</span>
                   </div>
 
                   <div className="flex justify-between text-slate-600">
-                    <span>Employee State Insurance ({esiRate}%)</span>
+                    <span>Employee State Insurance ({selectedReport?.esiRateApplied ?? esiRate}%)</span>
                     <span className="font-mono">-{formatINR(selectBreakdown.esiDeduction)}</span>
                   </div>
 
                   <div className="flex justify-between text-slate-600">
-                    <span>Tax Withheld / TDS ({tdsRate}%)</span>
+                    <span>Tax Withheld / TDS ({selectedReport?.tdsRateApplied ?? tdsRate}%)</span>
                     <span className="font-mono">-{formatINR(selectBreakdown.tdsDeduction)}</span>
                   </div>
 
@@ -1979,6 +2787,43 @@ export default function PayrollManager({
                     <span>Professional Tax (PT Rate)</span>
                     <span className="font-mono">-{formatINR(selectBreakdown.profTax)}</span>
                   </div>
+
+                  {(selectedReport?.customComponentsBreakdown || [])
+                    .filter((c) => c.kind === 'deduction')
+                    .map((c, idx) => (
+                      <div key={`${c.name}-${idx}`} className="flex justify-between text-rose-600">
+                        <span>{c.name}</span>
+                        <span className="font-mono">-{formatINR(c.amount)}</span>
+                      </div>
+                    ))}
+
+                  {(selectedReport?.absenceDeduction || 0) > 0 && (
+                    <div className="flex justify-between text-rose-600">
+                      <span>Absence Deduction ({selectedReport?.absentDays}d / {selectedReport?.halfDays}hd)</span>
+                      <span className="font-mono">-{formatINR(selectedReport?.absenceDeduction || 0)}</span>
+                    </div>
+                  )}
+
+                  {(selectedReport?.unpaidLeaveDeduction || 0) > 0 && (
+                    <div className="flex justify-between text-rose-600">
+                      <span>Unpaid Leave Deduction ({selectedReport?.unpaidLeaveDays}d)</span>
+                      <span className="font-mono">-{formatINR(selectedReport?.unpaidLeaveDeduction || 0)}</span>
+                    </div>
+                  )}
+
+                  {(selectedReport?.lateDeduction || 0) > 0 && (
+                    <div className="flex justify-between text-amber-700">
+                      <span>Late Arrival Deduction ({selectedReport?.lateDays}x)</span>
+                      <span className="font-mono">-{formatINR(selectedReport?.lateDeduction || 0)}</span>
+                    </div>
+                  )}
+
+                  {(selectedReport?.salaryAdjustment || 0) < 0 && (
+                    <div className="flex justify-between text-rose-600">
+                      <span>Adjustment / Recovery</span>
+                      <span className="font-mono">{formatINR(selectedReport?.salaryAdjustment || 0)}</span>
+                    </div>
+                  )}
 
                   <div className="border-t border-slate-200 pt-1.5 flex justify-between font-bold text-rose-600 bg-rose-50 px-2 py-1 rounded">
                     <span>Gross Deductions</span>
@@ -1991,7 +2836,11 @@ export default function PayrollManager({
               <div className="bg-[#1e293b] text-white p-4 rounded-2xl flex justify-between items-center mt-6">
                 <div>
                   <span className="text-[9.5px] text-slate-400 uppercase font-black tracking-widest block">Net Settled Salary</span>
-                  <p className="text-[10px] text-slate-300 italic mt-0.5 mt-1">Certified secure bank wire transfer.</p>
+                  <p className="text-[10px] text-slate-300 italic mt-0.5">
+                    {selectedReport?.adjustmentReason
+                      ? `Includes adjustment: ${selectedReport.adjustmentReason}`
+                      : 'Certified secure bank wire transfer.'}
+                  </p>
                 </div>
                 <span className="text-lg font-black font-mono tracking-tight text-emerald-400">
                   {formatINR(selectBreakdown.calculatedNet)}
@@ -2012,7 +2861,12 @@ export default function PayrollManager({
                           name: selectedEmp.name,
                           role: selectedEmp.role,
                           department: selectedEmp.department,
-                          grossEarnings: (selectedEmp.salary + selectedEmp.allowance),
+                          gradeCode: selectedReport?.gradeCode || selectedEmpGrade?.code,
+                          gradeName: selectedReport?.gradeName || selectedEmpGrade?.name,
+                          customComponentsBreakdown: selectedReport?.customComponentsBreakdown || [],
+                          grossEarnings: selectedReport
+                            ? selectedReport.adjustedGross
+                            : selectedEmp.salary + selectedEmp.allowance,
                           totalDeductions: selectBreakdown.totalDeductions,
                           calculatedNet: selectBreakdown.calculatedNet,
                           basic: selectBreakdown.basic,
@@ -2023,8 +2877,29 @@ export default function PayrollManager({
                           esi: selectBreakdown.esiDeduction,
                           tds: selectBreakdown.tdsDeduction,
                           profTax: selectBreakdown.profTax,
+                          epfRate: selectedReport?.epfRateApplied ?? epfRate,
+                          esiRate: selectedReport?.esiRateApplied ?? esiRate,
+                          tdsRate: selectedReport?.tdsRateApplied ?? tdsRate,
                           billingMonth: payslipMonth,
                           billingYear: payslipYear,
+                          paidStatus: selectedEmp.paidStatus,
+                          // Biometric attendance breakdown
+                          biometricUserId: selectedReport?.biometricUserId,
+                          workingDays: selectedReport?.workingDays,
+                          presentDays: selectedReport?.presentDays,
+                          lateDays: selectedReport?.lateDays,
+                          halfDays: selectedReport?.halfDays,
+                          absentDays: selectedReport?.absentDays,
+                          paidLeaveDays: selectedReport?.paidLeaveDays,
+                          unpaidLeaveDays: selectedReport?.unpaidLeaveDays,
+                          totalWorkHours: selectedReport?.totalWorkHours,
+                          totalOvertimeHours: selectedReport?.totalOvertimeHours,
+                          overtimePay: selectedReport?.overtimePay || 0,
+                          absenceDeduction: selectedReport?.absenceDeduction || 0,
+                          unpaidLeaveDeduction: selectedReport?.unpaidLeaveDeduction || 0,
+                          lateDeduction: selectedReport?.lateDeduction || 0,
+                          salaryAdjustment: selectedReport?.salaryAdjustment || 0,
+                          adjustmentReason: selectedReport?.adjustmentReason || '',
                         }
                       );
                     } else {

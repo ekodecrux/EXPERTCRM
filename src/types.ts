@@ -136,6 +136,8 @@ export interface Employee {
   name: string;
   role: string;
   department: string;
+  gradeId?: string;
+  gradeName?: string;
   attendance: 'Present' | 'Absent' | 'On Leave';
   salary: number;
   allowance: number;
@@ -143,6 +145,47 @@ export interface Employee {
   netPay: number;
   paidStatus: 'Paid' | 'Unpaid';
   payoutDate?: string;
+}
+
+export interface Department {
+  id: string;
+  name: string;
+  code: string;
+  headName?: string;
+  costCenter?: string;
+  description?: string;
+  status: 'Active' | 'Inactive';
+  createdAt: string;
+}
+
+export interface GradeSalaryComponent {
+  id: string;
+  name: string;
+  kind: 'earning' | 'allowance' | 'deduction';
+  calcType: 'fixed' | 'percent_of_base';
+  value: number;
+}
+
+export interface SalaryGrade {
+  id: string;
+  code: string;
+  name: string;
+  departmentId?: string; // undefined means available for all departments
+  description?: string;
+  minSalary: number;
+  defaultSalary: number;
+  maxSalary: number;
+  basicPercent: number;
+  hraPercent: number;
+  specialPercent: number;
+  defaultAllowance: number;
+  epfRateOverride?: number;
+  esiRateOverride?: number;
+  tdsRateOverride?: number;
+  profTaxOverride?: number;
+  customComponents: GradeSalaryComponent[];
+  status: 'Active' | 'Inactive';
+  createdAt: string;
 }
 
 export interface CommsLog {
@@ -170,4 +213,188 @@ export interface AccessControl {
     manageComms: boolean;
     manageSecurity: boolean;
   };
+}
+
+export interface Branch {
+  id: string;
+  name: string;
+  code: string;
+  address: string;
+  city: string;
+  state?: string;
+  phone: string;
+  email?: string;
+  managerName: string;
+  status: 'Active' | 'Inactive';
+  isHeadOffice?: boolean;
+  createdAt: string;
+}
+
+export interface TenantWorkspace {
+  id: string;
+  name: string;
+  subdomain: string;
+  planId: string;
+  status: 'Active' | 'Suspended' | 'Trialing';
+  createdAt: string;
+  seatCount: number;
+  customDomain?: string;
+  clientContactName?: string;
+  clientPhone?: string;
+  clientOnboardEmail?: string;
+  adminPassword?: string;
+  domainProvider?: 'expertcrm.in' | 'expertaidtech.in' | 'custom';
+  allowBranchCreation?: boolean;
+  branches?: Branch[];
+}
+
+export type ZKTecoPunchType = 'Check-In' | 'Check-Out' | 'Break-Out' | 'Break-In' | 'OT-In' | 'OT-Out';
+export type ZKTecoVerifyMode = 'Fingerprint' | 'Face' | 'Card' | 'Password' | 'Palm';
+export type ZKTecoProtocol = 'ADMS Push' | 'TCP/LAN Relay' | 'USB Export';
+
+export interface ZKTecoDevice {
+  id: string;
+  tenantScope: string;
+  name: string;
+  serialNumber: string;
+  model: string;
+  branchName: string;
+  ipAddress?: string;
+  port?: number;
+  protocol: ZKTecoProtocol;
+  timezone: string;
+  status: 'Online' | 'Standby' | 'Offline';
+  enabled: boolean;
+  lastSyncAt?: string;
+  totalLogsSynced: number;
+  registeredUsers: number;
+  firmwareVersion?: string;
+  createdAt: string;
+}
+
+export interface BiometricPunchLog {
+  id: string;
+  tenantScope: string;
+  deviceId?: string;
+  deviceSerial: string;
+  deviceName: string;
+  biometricUserId: string;
+  employeeId?: string;
+  employeeName?: string;
+  timestamp: string; // YYYY-MM-DD HH:mm:ss
+  date: string;      // YYYY-MM-DD
+  time: string;      // HH:mm
+  punchType: ZKTecoPunchType;
+  verifyMode: ZKTecoVerifyMode;
+  workCode?: string;
+  source: 'ADMS Push' | 'File Import' | 'Manual Entry' | 'Demo Sync';
+}
+
+export interface EmployeeBiometricMapping {
+  employeeId: string;
+  biometricUserId: string;
+  shiftStart?: string; // HH:mm override
+  shiftEnd?: string;   // HH:mm override
+  graceMinutes?: number;
+}
+
+export interface BiometricAttendanceRules {
+  shiftStart: string;       // e.g. "09:30"
+  shiftEnd: string;         // e.g. "18:30"
+  graceMinutes: number;     // e.g. 15
+  halfDayHours: number;     // e.g. 4.5
+  weeklyOffDays: number[];  // 0=Sun, 6=Sat
+  otEnabled: boolean;
+  otThresholdMinutes: number; // minutes past shift end before OT counts
+  otRateMultiplier: number;   // e.g. 1.5x hourly rate
+  lateDeductionMode: 'none' | 'fixed_per_late' | 'half_day_per_n' | 'hourly_prorata';
+  lateFixedAmount: number;    // INR per late arrival when mode=fixed_per_late
+  lateEveryN: number;         // e.g. 3 late arrivals = 0.5 day deduction
+  deductUnpaidLeave: boolean;
+  deductAbsences: boolean;
+  includeHolidaysCount: number; // optional paid public holidays in month
+}
+
+export interface EmployeeSalaryAdjustment {
+  id: string;
+  employeeId: string;
+  monthKey: string; // YYYY-MM
+  amount: number;   // positive = bonus/addition, negative = deduction/advance recovery
+  reason: string;
+  updatedAt: string;
+}
+
+export interface DailyAttendanceSummary {
+  date: string;
+  employeeId: string;
+  employeeName: string;
+  biometricUserId: string;
+  department: string;
+  checkIn?: string;
+  checkOut?: string;
+  workHours: number;
+  lateMinutes: number;
+  overtimeMinutes: number;
+  punchCount: number;
+  status: 'Present' | 'Late' | 'Half Day' | 'Absent' | 'On Leave' | 'Weekly Off';
+  leaveType?: string;
+  deviceName?: string;
+}
+
+export interface MonthlyPayrollReport {
+  employeeId: string;
+  employeeName: string;
+  role: string;
+  department: string;
+  gradeId?: string;
+  gradeCode?: string;
+  gradeName?: string;
+  biometricUserId: string;
+  monthKey: string; // YYYY-MM
+  totalCalendarDays: number;
+  workingDays: number;
+  weeklyOffDays: number;
+  holidays: number;
+  presentDays: number;
+  lateDays: number;
+  halfDays: number;
+  absentDays: number;
+  paidLeaveDays: number;
+  unpaidLeaveDays: number;
+  totalWorkHours: number;
+  totalLateMinutes: number;
+  totalOvertimeHours: number;
+  monthlySalary: number;
+  perDaySalary: number;
+  hourlyRate: number;
+  basic: number;
+  hra: number;
+  specialAllowance: number;
+  allowance: number;
+  customEarningsTotal: number;
+  customDeductionsTotal: number;
+  customComponentsBreakdown: {
+    name: string;
+    kind: 'earning' | 'allowance' | 'deduction';
+    amount: number;
+  }[];
+  overtimePay: number;
+  absenceDeduction: number;
+  unpaidLeaveDeduction: number;
+  lateDeduction: number;
+  salaryAdjustment: number;
+  adjustmentReason: string;
+  adjustedGross: number;
+  epfRateApplied: number;
+  esiRateApplied: number;
+  tdsRateApplied: number;
+  epfDeduction: number;
+  esiDeduction: number;
+  tdsDeduction: number;
+  profTax: number;
+  statutoryDeductions: number;
+  attendanceDeductions: number;
+  totalDeductions: number;
+  netPayable: number;
+  dailyRecords: DailyAttendanceSummary[];
 }

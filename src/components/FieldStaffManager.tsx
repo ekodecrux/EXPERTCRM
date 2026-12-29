@@ -8,10 +8,12 @@ import {
   TrendingDown, MapPinCheck, RefreshCw, ThumbsUp, Briefcase
 } from 'lucide-react';
 import { FieldStaff } from '../types';
+import { getTenantStorageKey } from '../utils/tenantStorage';
 
 interface FieldStaffManagerProps {
   fieldStaff: FieldStaff[];
   onDispatchTask: (staffId: string, taskTitle: string, description: string) => void;
+  tenantScope?: string;
 }
 
 // Subsystems definition
@@ -214,14 +216,18 @@ const EMPLOYEE_GPS_CONFIG: Record<string, {
   }
 };
 
-export default function FieldStaffManager({ fieldStaff, onDispatchTask }: FieldStaffManagerProps) {
+export default function FieldStaffManager({ fieldStaff, onDispatchTask, tenantScope }: FieldStaffManagerProps) {
+  const isScopedClient = Boolean(tenantScope);
+  const checkInsKey = getTenantStorageKey('crm_fs_checkins', tenantScope);
+  const visitsKey = getTenantStorageKey('crm_fs_visits', tenantScope);
+
   // Main Panel Tab
   const [activePanel, setActivePanel] = useState<ActivePanel>('performance');
   // Secondary reports tab inside performance panel
   const [reportSubTab, setReportSubTab] = useState<ReportSubTab>('kpi_dashboard');
 
   // Staff lookup selection
-  const [selectedStaffId, setSelectedStaffId] = useState<string>(fieldStaff[0]?.id || 'STF-01');
+  const [selectedStaffId, setSelectedStaffId] = useState<string>(fieldStaff[0]?.id || (isScopedClient ? '' : 'STF-01'));
   const activeStaff = fieldStaff.find(s => s.id === selectedStaffId) || fieldStaff[0];
 
   // Search variables
@@ -230,13 +236,13 @@ export default function FieldStaffManager({ fieldStaff, onDispatchTask }: FieldS
 
   // Interactive Live States stored in LocalStorage for high-end fidelity
   const [checkIns, setCheckIns] = useState<CheckInLog[]>(() => {
-    const saved = localStorage.getItem('crm_fs_checkins');
-    return saved ? JSON.parse(saved) : INITIAL_CHECK_INS;
+    const saved = localStorage.getItem(checkInsKey);
+    return saved ? JSON.parse(saved) : (isScopedClient ? [] : INITIAL_CHECK_INS);
   });
 
   const [visits, setVisits] = useState<VisitSchedule[]>(() => {
-    const saved = localStorage.getItem('crm_fs_visits');
-    return saved ? JSON.parse(saved) : INITIAL_VISITS;
+    const saved = localStorage.getItem(visitsKey);
+    return saved ? JSON.parse(saved) : (isScopedClient ? [] : INITIAL_VISITS);
   });
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -258,12 +264,12 @@ export default function FieldStaffManager({ fieldStaff, onDispatchTask }: FieldS
 
   // Save changes to LocalStorage
   useEffect(() => {
-    localStorage.setItem('crm_fs_checkins', JSON.stringify(checkIns));
-  }, [checkIns]);
+    localStorage.setItem(checkInsKey, JSON.stringify(checkIns));
+  }, [checkIns, checkInsKey]);
 
   useEffect(() => {
-    localStorage.setItem('crm_fs_visits', JSON.stringify(visits));
-  }, [visits]);
+    localStorage.setItem(visitsKey, JSON.stringify(visits));
+  }, [visits, visitsKey]);
 
   // Toast notifier trigger
   const triggerToast = (msg: string) => {

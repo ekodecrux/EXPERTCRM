@@ -7,18 +7,25 @@ import {
   Download, ExternalLink
 } from 'lucide-react';
 import { Lead, CommsLog } from '../types';
+import { getTenantStorageKey } from '../utils/tenantStorage';
 
 interface LeadsManagerProps {
   leads: Lead[];
   onAddLead: (lead: Omit<Lead, 'id' | 'dateAdded'>) => void;
   onUpdateLeadStatus: (id: string, newStatus: Lead['status']) => void;
   onSendWhatsAppLog?: (log: Omit<CommsLog, 'id' | 'sentTime'>) => void;
+  tenantScope?: string;
 }
 
 // Sub-tabs representing major modules
 type SubTab = 'pipeline' | 'billing' | 'forecast_support';
 
-export default function LeadsManager({ leads, onAddLead, onUpdateLeadStatus, onSendWhatsAppLog }: LeadsManagerProps) {
+export default function LeadsManager({ leads, onAddLead, onUpdateLeadStatus, onSendWhatsAppLog, tenantScope }: LeadsManagerProps) {
+  const isScopedClient = Boolean(tenantScope);
+  const extraMetaKey = getTenantStorageKey('crm_leads_extra_meta', tenantScope);
+  const quotationsKey = getTenantStorageKey('crm_leads_quotations', tenantScope);
+  const invoicesKey = getTenantStorageKey('crm_leads_invoices', tenantScope);
+  const ticketsKey = getTenantStorageKey('crm_leads_tickets', tenantScope);
   const [activeTab, setActiveTab] = useState<SubTab>('pipeline');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedSourceFilter, setSelectedSourceFilter] = useState<string>('All');
@@ -32,8 +39,9 @@ export default function LeadsManager({ leads, onAddLead, onUpdateLeadStatus, onS
     contractDuration?: string;
     followUpDate?: string;
   }>>(() => {
-    const saved = localStorage.getItem('crm_leads_extra_meta');
+    const saved = localStorage.getItem(extraMetaKey);
     if (saved) return JSON.parse(saved);
+    if (isScopedClient) return {};
     return {
       'L-101': { assignedTo: 'Agent Aman', opportunityTier: 'Warm', dealType: 'Monthly SaaS Subscription', contractDuration: '12 Months', followUpDate: '2026-06-18' },
       'L-102': { assignedTo: 'Agent Rajesh', opportunityTier: 'Cold', dealType: 'Annual Retainer', contractDuration: '24 Months', followUpDate: '2026-06-20' },
@@ -57,8 +65,9 @@ export default function LeadsManager({ leads, onAddLead, onUpdateLeadStatus, onS
     status: 'Draft' | 'Sent' | 'Accepted' | 'Declined';
     dateCreated: string;
   }[]>(() => {
-    const saved = localStorage.getItem('crm_leads_quotations');
+    const saved = localStorage.getItem(quotationsKey);
     if (saved) return JSON.parse(saved);
+    if (isScopedClient) return [];
     return [
       {
         id: 'QT-801',
@@ -109,8 +118,9 @@ export default function LeadsManager({ leads, onAddLead, onUpdateLeadStatus, onS
     lastWhatsAppSentAt?: string;
     lastWhatsAppPhone?: string;
   }[]>(() => {
-    const saved = localStorage.getItem('crm_leads_invoices');
+    const saved = localStorage.getItem(invoicesKey);
     if (saved) return JSON.parse(saved);
+    if (isScopedClient) return [];
     return [
       { id: 'INV-901', quoteId: 'QT-802', clientName: 'Amit Patel', companyName: 'Hindustan Logistics', subtotal: 320000, totalAmount: 340240, taxAmount: 51840, discountAmount: 32000, status: 'Paid', dateIssued: '2026-06-11', dueDate: '2026-07-11' }
     ];
@@ -125,8 +135,9 @@ export default function LeadsManager({ leads, onAddLead, onUpdateLeadStatus, onS
     priority: 'High' | 'Medium' | 'Low';
     createdTime: string;
   }[]>(() => {
-    const saved = localStorage.getItem('crm_leads_tickets');
+    const saved = localStorage.getItem(ticketsKey);
     if (saved) return JSON.parse(saved);
+    if (isScopedClient) return [];
     return [
       { id: 'STK-501', clientName: 'Amit Patel', subject: 'Inbound Webhook API Disruption', description: 'The developer sandbox is experiencing standard timeout loops when loading larger API logs.', status: 'Open', priority: 'High', createdTime: '2026-06-16T14:24' }
     ];
@@ -134,18 +145,18 @@ export default function LeadsManager({ leads, onAddLead, onUpdateLeadStatus, onS
 
   // Keep states in sync with localStorage
   useEffect(() => {
-    localStorage.setItem('crm_leads_extra_meta', JSON.stringify(extraMeta));
-  }, [extraMeta]);
+    localStorage.setItem(extraMetaKey, JSON.stringify(extraMeta));
+  }, [extraMeta, extraMetaKey]);
 
   useEffect(() => {
-    localStorage.setItem('crm_leads_quotations', JSON.stringify(quotations));
-  }, [quotations]);
+    localStorage.setItem(quotationsKey, JSON.stringify(quotations));
+  }, [quotations, quotationsKey]);
   useEffect(() => {
-    localStorage.setItem('crm_leads_invoices', JSON.stringify(invoices));
-  }, [invoices]);
+    localStorage.setItem(invoicesKey, JSON.stringify(invoices));
+  }, [invoices, invoicesKey]);
   useEffect(() => {
-    localStorage.setItem('crm_leads_tickets', JSON.stringify(supportTickets));
-  }, [supportTickets]);
+    localStorage.setItem(ticketsKey, JSON.stringify(supportTickets));
+  }, [supportTickets, ticketsKey]);
 
   // AI Insights State
   const [analyzingLeadId, setAnalyzingLeadId] = useState<string | null>(null);

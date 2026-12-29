@@ -6,6 +6,7 @@ import {
   ShoppingBag, FileText
 } from 'lucide-react';
 import { AccessRole } from '../types';
+import { loadTenants } from '../utils/tenantStorage';
 
 export interface UserSession {
   name: string;
@@ -273,20 +274,7 @@ export default function Login({ onLoginSuccess }: LoginProps) {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const [tenants] = useState(() => {
-    const defaultTenants = [
-      { id: 'ten-1', name: 'Expert CRM HQ', subdomain: 'expert', planId: 'enterprise', status: 'Active', createdAt: '2026-01-10', seatCount: 42, domainProvider: 'expertcrm.in', clientContactName: 'Super Admin Operational', clientOnboardEmail: 'expertaidtech@gmail.com', adminPassword: 'AdminSecureKey#1' },
-      { id: 'ten-2', name: 'Mehta Logistics', subdomain: 'mehtalog', planId: 'pro', status: 'Active', createdAt: '2026-03-15', seatCount: 8, domainProvider: 'expertaidtech.in', clientContactName: 'Rohan Mehta', clientOnboardEmail: 'rohan@mehtalogistics.in', adminPassword: 'MehtaLogSecure88' },
-      { id: 'ten-3', name: 'Indus Dynamics Trial', subdomain: 'indusdyn', planId: 'free', status: 'Trialing', createdAt: '2026-06-01', seatCount: 2, domainProvider: 'custom', customDomain: 'crm.indusdynamics.in', clientContactName: 'Nikhil Sen', clientOnboardEmail: 'nikhil@indusdynamics.in', adminPassword: 'IndusTrialPower99' }
-    ];
-    try {
-      const saved = localStorage.getItem('saas_tenants');
-      const parsed = saved ? JSON.parse(saved) : null;
-      return Array.isArray(parsed) && parsed.length > 0 ? parsed : defaultTenants;
-    } catch {
-      return defaultTenants;
-    }
-  });
+  const [tenants] = useState(() => loadTenants());
 
   const [isForgotOpen, setIsForgotOpen] = useState(false);
   const [forgotEmail, setForgotEmail] = useState('');
@@ -378,10 +366,7 @@ export default function Login({ onLoginSuccess }: LoginProps) {
           setIsSubmitting(false);
           return;
         }
-        const isExpertCrm =
-          tenantMatch.name.toUpperCase().includes('EXPERT CRM') ||
-          tenantMatch.id === 'ten-1' ||
-          tenantMatch.subdomain === 'expert';
+        const isExpertCrm = tenantMatch.id === 'ten-1';
         const assignedRole = isExpertCrm ? 'Super Admin' : 'Admin';
         onLoginSuccess({
           name: tenantMatch.clientContactName || 'Tenant Administrator',

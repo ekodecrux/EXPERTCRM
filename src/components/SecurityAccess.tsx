@@ -7,11 +7,17 @@ import {
   Calendar, Clock, Search, Save, X, HardDrive, FileJson, Info, Plus, Sparkles
 } from 'lucide-react';
 import { AccessControl, AccessRole } from '../types';
+import { getTenantStorageKey } from '../utils/tenantStorage';
 
 interface SecurityAccessProps {
   accessControl: AccessControl;
   onUpdateRole: (role: AccessRole) => void;
   onTogglePermission: (permission: keyof AccessControl['permissions']) => void;
+  isClientPortal?: boolean;
+  tenantId?: string;
+  tenantName?: string;
+  currentUserName?: string;
+  currentUserEmail?: string;
 }
 
 type SecurityTab = 'matrix' | 'users' | 'roles' | 'controls' | 'audit' | 'backup';
@@ -86,35 +92,85 @@ const DEFAULT_ROLE_PERMISSIONS: Record<AccessRole, Record<keyof AccessControl['p
 export default function SecurityAccess({
   accessControl,
   onUpdateRole,
-  onTogglePermission
+  onTogglePermission,
+  isClientPortal = false,
+  tenantId,
+  tenantName,
+  currentUserName,
+  currentUserEmail,
 }: SecurityAccessProps) {
   const [activeTab, setActiveTab] = useState<SecurityTab>('users');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // States with persistent configurations in localStorage
+  const storageScope = isClientPortal ? tenantId : null;
+  const storageKey = (baseKey: string) => getTenantStorageKey(baseKey, storageScope);
+  const actorLabel = isClientPortal
+    ? `${currentUserName || 'Client Admin'} (${accessControl.role})`
+    : `Super Admin (${accessControl.role})`;
+
+  const defaultClientUsers: SecurityUser[] = [
+    {
+      id: 'USR-001',
+      name: currentUserName || `${tenantName || 'Client'} Admin`,
+      role: 'Admin',
+      email: currentUserEmail || 'admin@client-portal.com',
+      active: true,
+      device: 'Web Portal',
+      mfaEnrolled: true,
+      lastLogin: new Date().toISOString().replace('T', ' ').substring(0, 16),
+    },
+  ];
+
+  const defaultClientAuditLogs: AuditLog[] = [
+    {
+      id: 'LOG-001',
+      timestamp: new Date().toISOString().replace('T', ' ').substring(0, 19),
+      action: `${tenantName || 'Client'} portal security registry initialized`,
+      user: currentUserEmail || 'admin@client-portal.com',
+      ipAddress: '127.0.0.1',
+      severity: 'info',
+    },
+  ];
+
+  const defaultRolesForScope = isClientPortal
+    ? ['Admin', 'Sales Manager', 'Call Agent', 'Support Agent', 'HR Specialist', 'Guest']
+    : ['Super Admin', 'Admin', 'Sales Manager', 'Support Agent', 'HR Specialist', 'Guest'];
+
+  // States with persistent tenant-isolated configurations in localStorage
   const [users, setUsers] = useState<SecurityUser[]>(() => {
-    const saved = localStorage.getItem('crm_security_users');
-    return saved ? JSON.parse(saved) : INITIAL_USERS;
+    const saved = localStorage.getItem(storageKey('crm_security_users'));
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {}
+    }
+    return isClientPortal ? defaultClientUsers : INITIAL_USERS;
   });
 
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(() => {
-    const saved = localStorage.getItem('crm_security_audit_logs');
-    return saved ? JSON.parse(saved) : DEFAULT_AUDIT_LOGS;
+    const saved = localStorage.getItem(storageKey('crm_security_audit_logs'));
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {}
+    }
+    return isClientPortal ? defaultClientAuditLogs : DEFAULT_AUDIT_LOGS;
   });
 
   const [roleMappings, setRoleMappings] = useState<Record<AccessRole, Record<string, boolean>>>(() => {
-    const saved = localStorage.getItem('crm_security_role_maps');
+    const saved = localStorage.getItem(storageKey('crm_security_role_maps'));
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
         const merged = { ...DEFAULT_ROLE_PERMISSIONS };
         Object.keys(parsed).forEach((role) => {
-          if (merged[role as AccessRole]) {
-            merged[role as AccessRole] = {
-              ...merged[role as AccessRole],
-              ...parsed[role]
-            };
-          }
+          if (isClientPortal && role === 'Super Admin') return;
+          merged[role as AccessRole] = {
+            ...(merged[role as AccessRole] || {}),
+            ...parsed[role]
+          };
         });
         return merged;
       } catch (e) {
@@ -125,23 +181,45 @@ export default function SecurityAccess({
   });
 
   const [ipWhitelist, setIpWhitelist] = useState<string[]>(() => {
-    const saved = localStorage.getItem('crm_security_ip_whitelist');
-    return saved ? JSON.parse(saved) : ['192.168.1.1', '10.0.0.12', '127.0.0.1'];
+    const saved = localStorage.getItem(storageKey('crm_security_ip_whitelist'));
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {}
+    }
+    return isClientPortal ? ['127.0.0.1'] : ['192.168.1.1', '10.0.0.12', '127.0.0.1'];
   });
 
   const [globalMfaEnforced, setGlobalMfaEnforced] = useState<boolean>(() => {
-    return localStorage.getItem('crm_security_global_mfa') === 'true';
+    return localStorage.getItem(storageKey('crm_security_global_mfa')) === 'true';
   });
 
   const [dataMaskingEnforced, setDataMaskingEnforced] = useState<boolean>(() => {
-    return localStorage.getItem('crm_security_data_masking') === 'true';
+    return localStorage.getItem(storageKey('crm_security_data_masking')) === 'true';
   });
 
   // Dynamic roles state & generator configuration
   const [rolesList, setRolesList] = useState<string[]>(() => {
-    const saved = localStorage.getItem('crm_security_roles_list');
-    return saved ? JSON.parse(saved) : ['Super Admin', 'Admin', 'Sales Manager', 'Support Agent', 'HR Specialist', 'Guest'];
+    const saved = localStorage.getItem(storageKey('crm_security_roles_list'));
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return isClientPortal ? parsed.filter((r: string) => r !== 'Super Admin') : parsed;
+        }
+      } catch {}
+    }
+    return defaultRolesForScope;
   });
+
+  const visibleRolesList = isClientPortal
+    ? rolesList.filter((role) => role !== 'Super Admin')
+    : rolesList;
+
+  const visibleUsers = isClientPortal
+    ? users.filter((u) => u.role !== 'Super Admin')
+    : users;
 
   const [generatorRoleName, setGeneratorRoleName] = useState('');
   const [generatorPrompt, setGeneratorPrompt] = useState('');
@@ -150,8 +228,11 @@ export default function SecurityAccess({
   const [generatorError, setGeneratorError] = useState<string | null>(null);
 
   useEffect(() => {
-    localStorage.setItem('crm_security_roles_list', JSON.stringify(rolesList));
-  }, [rolesList]);
+    const sanitized = isClientPortal
+      ? rolesList.filter((r) => r !== 'Super Admin')
+      : rolesList;
+    localStorage.setItem(storageKey('crm_security_roles_list'), JSON.stringify(sanitized));
+  }, [rolesList, isClientPortal, tenantId]);
 
   const applyPresetTemplate = (preset: string) => {
     switch (preset) {
@@ -207,7 +288,11 @@ export default function SecurityAccess({
 
       const data = await response.json();
       
-      const finalRoleName = data.roleName || generatorRoleName.trim();
+      const rawRoleName = (data.roleName || generatorRoleName.trim()) as string;
+      const finalRoleName =
+        isClientPortal && rawRoleName.toLowerCase().includes('super admin')
+          ? 'Custom Manager'
+          : rawRoleName;
       if (!rolesList.includes(finalRoleName)) {
         setRolesList(prev => [...prev, finalRoleName]);
       }
@@ -223,7 +308,7 @@ export default function SecurityAccess({
         id: logId,
         timestamp: new Date().toISOString().replace('T', ' ').substring(0, 19),
         action: `New Access Role generated via AI: ${finalRoleName}`,
-        user: `Super Admin (M. Mehta)`,
+        user: actorLabel,
         ipAddress: '127.0.0.1',
         severity: 'info'
       };
@@ -259,7 +344,7 @@ export default function SecurityAccess({
       id: logId,
       timestamp: new Date().toISOString().replace('T', ' ').substring(0, 19),
       action: `Custom Access Role decommissioned: ${roleToDelete}`,
-      user: `Super Admin (M. Mehta)`,
+      user: actorLabel,
       ipAddress: '127.0.0.1',
       severity: 'warning'
     };
@@ -271,12 +356,10 @@ export default function SecurityAccess({
 
   // Selected User for Detail View/Edit Profile
   const [selectedUserId, setSelectedUserId] = useState<string>(() => {
-    const initialUsers = localStorage.getItem('crm_security_users');
-    const uArr = initialUsers ? JSON.parse(initialUsers) : INITIAL_USERS;
-    return uArr[0]?.id || 'USR-101';
+    return visibleUsers[0]?.id || '';
   });
 
-  const selectedUser = users.find(u => u.id === selectedUserId) || users[0];
+  const selectedUser = visibleUsers.find(u => u.id === selectedUserId) || visibleUsers[0];
 
   // Modals & Dialogue triggers
   const [isNewUserOpen, setIsNewUserOpen] = useState(false);
@@ -311,22 +394,22 @@ export default function SecurityAccess({
   const [restoreSummary, setRestoreSummary] = useState<any | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
 
-  // Persistence hooks
+  // Persistence hooks (tenant-isolated)
   useEffect(() => {
-    localStorage.setItem('crm_security_users', JSON.stringify(users));
-  }, [users]);
+    localStorage.setItem(storageKey('crm_security_users'), JSON.stringify(users));
+  }, [users, isClientPortal, tenantId]);
 
   useEffect(() => {
-    localStorage.setItem('crm_security_audit_logs', JSON.stringify(auditLogs));
-  }, [auditLogs]);
+    localStorage.setItem(storageKey('crm_security_audit_logs'), JSON.stringify(auditLogs));
+  }, [auditLogs, isClientPortal, tenantId]);
 
   useEffect(() => {
-    localStorage.setItem('crm_security_role_maps', JSON.stringify(roleMappings));
-  }, [roleMappings]);
+    localStorage.setItem(storageKey('crm_security_role_maps'), JSON.stringify(roleMappings));
+  }, [roleMappings, isClientPortal, tenantId]);
 
   useEffect(() => {
-    localStorage.setItem('crm_security_ip_whitelist', JSON.stringify(ipWhitelist));
-  }, [ipWhitelist]);
+    localStorage.setItem(storageKey('crm_security_ip_whitelist'), JSON.stringify(ipWhitelist));
+  }, [ipWhitelist, isClientPortal, tenantId]);
 
   // Sync edits when selected user changes
   useEffect(() => {
@@ -354,7 +437,7 @@ export default function SecurityAccess({
       id: `LOG-${Date.now().toString().slice(-4)}`,
       timestamp: ts,
       action,
-      user: 'Super Admin (' + (accessControl.role) + ')',
+      user: actorLabel,
       ipAddress: ipWhitelist[0] || '127.0.0.1',
       severity
     };
@@ -374,6 +457,11 @@ export default function SecurityAccess({
     // Email validation check
     if (!newUserForm.email.includes('@')) {
       triggerToast("Invalid email coordinate format.");
+      return;
+    }
+
+    if (isClientPortal && newUserForm.role === 'Super Admin') {
+      triggerToast("This role is not available in the client portal.");
       return;
     }
 
@@ -412,6 +500,11 @@ export default function SecurityAccess({
   const handleEditProfileSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedUser) return;
+
+    if (isClientPortal && editProfileForm.role === 'Super Admin') {
+      triggerToast("This role is not available in the client portal.");
+      return;
+    }
 
     const prevRole = selectedUser.role;
     const updated = users.map(u => {
@@ -457,6 +550,7 @@ export default function SecurityAccess({
   // ROLES & CUSTOM PERMISSIONS
   // -----------------------------------------------------------------
   const handleRolePermissionToggle = (role: AccessRole, permissionKey: string) => {
+    if (isClientPortal && role === 'Super Admin') return;
     const updated = {
       ...roleMappings,
       [role]: {
@@ -478,6 +572,10 @@ export default function SecurityAccess({
   // SYSTEM IMPERSONATION
   // -----------------------------------------------------------------
   const handleSystemImpersonation = (role: AccessRole) => {
+    if (isClientPortal && role === 'Super Admin') {
+      triggerToast("This role is not available in the client portal.");
+      return;
+    }
     // Dynamically retrieve configured permission template for selected role
     onUpdateRole(role);
     addAuditLog(`Privilege level switched. Currently impersonating: "${role}"`, 'warning');
@@ -524,7 +622,7 @@ export default function SecurityAccess({
   const handleToggleGlobalMfa = () => {
     const nextVal = !globalMfaEnforced;
     setGlobalMfaEnforced(nextVal);
-    localStorage.setItem('crm_security_global_mfa', String(nextVal));
+    localStorage.setItem(storageKey('crm_security_global_mfa'), String(nextVal));
     addAuditLog(`Global Corporate Multi-Factor Authentication requirement set to: ${nextVal ? 'STRICT' : 'OPTIONAL'}`, 'critical');
     triggerToast(`MFA Requirement status updated to ${nextVal ? 'Enforced' : 'Optional'}`);
   };
@@ -532,7 +630,7 @@ export default function SecurityAccess({
   const handleToggleDataMasking = () => {
     const nextVal = !dataMaskingEnforced;
     setDataMaskingEnforced(nextVal);
-    localStorage.setItem('crm_security_data_masking', String(nextVal));
+    localStorage.setItem(storageKey('crm_security_data_masking'), String(nextVal));
     addAuditLog(`Sensitive database field masking policy set to: ${nextVal ? 'ENABLED' : 'DISABLED'}`, 'security');
     triggerToast(`Database user masking set to: ${nextVal ? 'Active' : 'Bypassed'}`);
   };
@@ -553,28 +651,30 @@ export default function SecurityAccess({
   // DISASTER RECOVERY (BACKUP & RESTORE)
   // -----------------------------------------------------------------
   const handleExportSystemBackup = () => {
-    const storageKeys = [
+    const baseKeys = [
       'crm_leads', 'crm_call_logs', 'crm_support_tickets', 'crm_field_staff',
       'crm_tasks', 'crm_employees', 'crm_comms_logs', 'crm_access_control',
-      'crm_hr_leaves', 'crm_hr_expenses', 'crm_hr_history', 'crm_security_users',
-      'crm_security_audit_logs', 'crm_security_role_maps', 'crm_security_ip_whitelist'
+      'crm_security_users', 'crm_security_audit_logs', 'crm_security_role_maps',
+      'crm_security_ip_whitelist'
     ];
 
     const backupPayload: Record<string, any> = {};
-    storageKeys.forEach(k => {
+    baseKeys.forEach(baseKey => {
+      const k = storageKey(baseKey);
       const val = localStorage.getItem(k);
       if (val) {
         try {
-          backupPayload[k] = JSON.parse(val);
+          backupPayload[baseKey] = JSON.parse(val);
         } catch (e) {
-          backupPayload[k] = val;
+          backupPayload[baseKey] = val;
         }
       }
     });
 
     const fileContent = JSON.stringify({
       metadata: {
-        creator: 'ExpertCRM Administrative Security Vault',
+        creator: isClientPortal ? `${tenantName || 'Client'} Security Vault` : 'ExpertCRM Administrative Security Vault',
+        workspace: tenantName || 'Expert CRM HQ',
         timestamp: new Date().toISOString(),
         securityStandard: 'AES-256 HMAC Simulation Sync',
         recordsCount: Object.keys(backupPayload).length
@@ -643,13 +743,21 @@ export default function SecurityAccess({
     if (!restoreSummary || !restoreSummary.raw) return;
 
     const raw = restoreSummary.raw;
-    // Overwrite local storage keys
+    const allowedRestoreKeys = new Set([
+      'crm_leads', 'crm_call_logs', 'crm_support_tickets', 'crm_field_staff',
+      'crm_tasks', 'crm_employees', 'crm_comms_logs', 'crm_access_control',
+      'crm_security_users', 'crm_security_audit_logs', 'crm_security_role_maps',
+      'crm_security_ip_whitelist'
+    ]);
+    // Overwrite ONLY this tenant's scoped keys
     Object.keys(raw).forEach(key => {
+      if (!allowedRestoreKeys.has(key)) return;
+      const scopedKey = storageKey(key);
       const targetData = raw[key];
       if (typeof targetData === 'object') {
-        localStorage.setItem(key, JSON.stringify(targetData));
+        localStorage.setItem(scopedKey, JSON.stringify(targetData));
       } else {
-        localStorage.setItem(key, String(targetData));
+        localStorage.setItem(scopedKey, String(targetData));
       }
     });
 
@@ -658,23 +766,34 @@ export default function SecurityAccess({
     const restorationActionLog: AuditLog = {
       id: `LOG-${Date.now().toString().slice(-4)}`,
       timestamp: new Date().toISOString().replace('T', ' ').substring(0, 19),
-      action: 'Administrative system-wide recovery block executed from JSON restore point',
-      user: 'Super Admin Recovery Portal',
+      action: 'Workspace recovery block executed from JSON restore point',
+      user: actorLabel,
       ipAddress: '127.0.0.1',
       severity: 'critical'
     };
-    localStorage.setItem('crm_security_audit_logs', JSON.stringify([restorationActionLog, ...previousLogs]));
+    localStorage.setItem(storageKey('crm_security_audit_logs'), JSON.stringify([restorationActionLog, ...previousLogs]));
 
-    triggerToast("System state hydrated. Reloading active views...");
+    triggerToast("Workspace state hydrated. Reloading active views...");
     setIsRestoreConfirmOpen(false);
 
     setTimeout(() => {
-      alert("Database Restored successfully! The application will refresh elements to apply state parameters.");
       window.location.reload();
-    }, 1200);
+    }, 900);
   };
 
   const triggerFactoryHardReset = () => {
+    if (isClientPortal && storageScope) {
+      if (confirm("Are you sure you want to reset only your own workspace data? Other organizations will not be affected.")) {
+        const prefix = `tenant_${storageScope.replace(/[^a-zA-Z0-9_-]/g, '')}_`;
+        Object.keys(localStorage).forEach((k) => {
+          if (k.startsWith(prefix)) localStorage.removeItem(k);
+        });
+        triggerToast("Cleared this workspace's local data. Reloading...");
+        setTimeout(() => window.location.reload(), 800);
+      }
+      return;
+    }
+
     if (confirm("DANGER: This action will restore original setup conditions across all leads, employees, communication pipelines, and credentials. All local modifications will be cleared. Proceed?")) {
       localStorage.clear();
       triggerToast("Purged all local parameters. Reloading default factory state...");
@@ -684,8 +803,14 @@ export default function SecurityAccess({
     }
   };
 
-  // Filter logs based on search criteria
+  // Filter logs based on search criteria (and hide Super Admin references in Client Portals)
   const filteredLogs = auditLogs.filter(log => {
+    if (
+      isClientPortal &&
+      (log.user.toLowerCase().includes('super admin') || log.action.toLowerCase().includes('super admin'))
+    ) {
+      return false;
+    }
     const text = log.action.toLowerCase() || "";
     const nameText = log.user.toLowerCase() || "";
     const ipText = log.ipAddress.toLowerCase() || "";
@@ -743,7 +868,7 @@ export default function SecurityAccess({
             activeTab === 'users' ? 'bg-white text-[#041845] shadow-sm font-extrabold' : 'text-slate-500 hover:text-[#082458]'
           }`}
         >
-          <Users className="w-4 h-4" /> User Registry ({users.length})
+          <Users className="w-4 h-4" /> User Registry ({visibleUsers.length})
         </button>
         <button
           onClick={() => setActiveTab('roles')}
@@ -775,7 +900,7 @@ export default function SecurityAccess({
             activeTab === 'audit' ? 'bg-white text-[#041845] shadow-sm font-extrabold' : 'text-slate-500 hover:text-[#082458]'
           }`}
         >
-          <Terminal className="w-4 h-4" /> Operations Audit Logs ({auditLogs.length})
+          <Terminal className="w-4 h-4" /> Operations Audit Logs ({filteredLogs.length})
         </button>
         <button
           onClick={() => setActiveTab('backup')}
@@ -794,7 +919,7 @@ export default function SecurityAccess({
           <p className="text-xs text-slate-600 font-medium">Toggle active credentials to check client UI restrictions across tabs.</p>
         </div>
         <div className="flex flex-wrap gap-1 bg-white p-1 rounded-xl shadow-xxs border border-slate-200 max-w-full overflow-x-auto">
-          {rolesList.map(role => (
+          {visibleRolesList.map(role => (
             <button
               key={role}
               onClick={() => handleSystemImpersonation(role)}
@@ -844,7 +969,7 @@ export default function SecurityAccess({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-medium">
-                    {users.map(u => (
+                    {visibleUsers.map(u => (
                       <tr
                         key={u.id}
                         onClick={() => setSelectedUserId(u.id)}
@@ -907,7 +1032,7 @@ export default function SecurityAccess({
                   <div className="w-16 h-16 bg-[#041845] border-2 border-amber-400 text-white rounded-2xl flex items-center justify-center font-black text-xl mb-3 shadow-md">
                     {selectedUser.name.split(' ').map(n=>n[0]).join('')}
                   </div>
-                  <h3 className="font-extrabold text-[#082458] text-sm">{maskedName => maskSensitiveText(selectedUser.name)}</h3>
+                  <h3 className="font-extrabold text-[#082458] text-sm">{maskSensitiveText(selectedUser.name)}</h3>
                   <span className="text-[10.5px] font-bold text-slate-400 uppercase tracking-widest">{selectedUser.role}</span>
                   
                   <div className="mt-2 flex gap-1">
@@ -1145,7 +1270,7 @@ export default function SecurityAccess({
             <p className="text-xs text-slate-400 mt-0.5">Customize default permission access tokens on a per-role basis. Toggling options here immediately updates that role's template configurations globally.</p>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mt-5">
-              {rolesList.map(role => (
+              {visibleRolesList.map(role => (
                 <div key={role} className="bg-slate-50 border border-slate-200/75 rounded-2xl p-4 space-y-3 shadow-xxs flex flex-col justify-between">
                   <div>
                     <div className="flex items-center justify-between border-b border-slate-200 pb-2 mb-3">
@@ -1671,7 +1796,7 @@ export default function SecurityAccess({
                     onChange={(e) => setNewUserForm(prev=>({ ...prev, role: e.target.value as any }))}
                     className="w-full p-2.5 bg-slate-50 border border-slate-205 rounded-xl font-bold"
                   >
-                    {rolesList.map(r => (
+                    {visibleRolesList.map(r => (
                       <option key={r} value={r}>{r}</option>
                     ))}
                   </select>
@@ -1769,7 +1894,7 @@ export default function SecurityAccess({
                     onChange={(e) => setEditProfileForm(prev=>({ ...prev, role: e.target.value as any }))}
                     className="w-full p-2.5 bg-slate-50 border border-slate-205 rounded-xl font-bold"
                   >
-                    {rolesList.map(r => (
+                    {visibleRolesList.map(r => (
                       <option key={r} value={r}>{r}</option>
                     ))}
                   </select>

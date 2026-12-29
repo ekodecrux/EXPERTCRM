@@ -7,6 +7,7 @@ import {
   Sparkles, Trash, VideoOff, Info, CheckCircle, Printer
 } from 'lucide-react';
 import { Task, Lead, FieldStaff, Employee, AccessControl, ActivityHistoryLog } from '../types';
+import { getTenantStorageKey } from '../utils/tenantStorage';
 
 interface TaskManagerProps {
   tasks: Task[];
@@ -18,6 +19,7 @@ interface TaskManagerProps {
   onUpdateTaskStatus: (id: string, newStatus: Task['status']) => void;
   onDeleteTask: (id: string) => void;
   onTasksUpdate?: React.Dispatch<React.SetStateAction<Task[]>>;
+  tenantScope?: string;
 }
 
 type TaskTab = 'tasks' | 'schedule' | 'followup' | 'history';
@@ -31,10 +33,13 @@ export default function TaskManager({
   onAddTask,
   onUpdateTaskStatus,
   onDeleteTask,
-  onTasksUpdate
+  onTasksUpdate,
+  tenantScope
 }: TaskManagerProps) {
+  const isScopedClient = Boolean(tenantScope);
+  const activityHistoryKey = getTenantStorageKey('crm_activity_history', tenantScope);
   // Extract permissions
-  const activeRole = accessControl?.role || 'Super Admin';
+  const activeRole = accessControl?.role || (isScopedClient ? 'Admin' : 'Super Admin');
   const hasManagePermission = accessControl?.permissions?.manageTasks !== false || activeRole === 'Super Admin';
 
   const [activeTab, setActiveTab] = useState<TaskTab>('tasks');
@@ -72,8 +77,9 @@ export default function TaskManager({
 
   // 1. Activity History Persistence Setup
   const [activityHistory, setActivityHistory] = useState<ActivityHistoryLog[]>(() => {
-    const saved = localStorage.getItem('crm_activity_history');
+    const saved = localStorage.getItem(activityHistoryKey);
     if (saved) return JSON.parse(saved);
+    if (isScopedClient) return [];
     return [
       {
         id: 'ACT-3021',
@@ -103,8 +109,8 @@ export default function TaskManager({
   });
 
   useEffect(() => {
-    localStorage.setItem('crm_activity_history', JSON.stringify(activityHistory));
-  }, [activityHistory]);
+    localStorage.setItem(activityHistoryKey, JSON.stringify(activityHistory));
+  }, [activityHistory, activityHistoryKey]);
 
   const triggerToast = (message: string, type: 'success' | 'info' | 'warning' | 'error' = 'success') => {
     setToast({ message, type });
@@ -122,7 +128,7 @@ export default function TaskManager({
     };
     setActivityHistory(prev => {
       const updated = [newLog, ...prev];
-      localStorage.setItem('crm_activity_history', JSON.stringify(updated));
+      localStorage.setItem(activityHistoryKey, JSON.stringify(updated));
       return updated;
     });
   };

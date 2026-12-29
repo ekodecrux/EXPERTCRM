@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  Users, Target, Phone, Headphones, MapPin, CheckSquare, 
+  Target, Phone, Headphones, MapPin, CheckSquare, 
   CreditCard, MessageSquare, Lock, LayoutDashboard, ChevronRight, 
   Menu, Search, Bell, Settings, ChevronDown, LogOut, Sparkles,
-  PhoneCall, PhoneOff, Home, UserPlus
+  PhoneCall, PhoneOff, Home, UserPlus, Building2
 } from 'lucide-react';
 
 // Subcomponents import
@@ -19,18 +19,31 @@ import SecurityAccess from './components/SecurityAccess';
 import Login, { UserSession, PRESET_CREDENTIALS } from './components/Login';
 import PrintAndExportCenter from './components/PrintAndExportCenter';
 import SaaSWorkspacePanel from './components/SaaSWorkspacePanel';
+import BranchManager from './components/BranchManager';
 import CRMLogo from './components/CRMLogo';
 import CallAgentMobileApp from './components/CallAgentMobileApp';
 import { PWAInstallButton } from './components/PWAInstallButton';
 
-// Initial Mock data
+// Initial Mock data (used ONLY for HQ workspace, never leaked to onboarded clients)
 import { 
   INITIAL_LEADS, INITIAL_CALL_LOGS, INITIAL_TICKETS, 
   INITIAL_STAFF, INITIAL_TASKS, INITIAL_EMPLOYEES, 
   INITIAL_COMMS, INITIAL_SECURITY, INITIAL_CALL_AGENTS
 } from './initialData';
 
-import { Lead, CallLog, SupportTicket, FieldStaff, Task, Employee, CommsLog, AccessControl, AccessRole } from './types';
+import {
+  Lead, CallLog, SupportTicket, FieldStaff, Task, Employee,
+  CommsLog, AccessControl, AccessRole, Branch, TenantWorkspace
+} from './types';
+import {
+  HQ_TENANT_ID,
+  getTenantById,
+  getTenantStorageKey,
+  isClientPortalSession,
+  loadTenants,
+  setTenantAllowBranchCreation,
+  updateTenantBranches,
+} from './utils/tenantStorage';
 
 function safeJsonParse<T>(key: string, fallback: T): T {
   try {
@@ -41,10 +54,53 @@ function safeJsonParse<T>(key: string, fallback: T): T {
   }
 }
 
+const DEFAULT_PERMISSIONS_MAP: Record<AccessRole, AccessControl['permissions']> = {
+  'Super Admin': {
+    viewDashboard: true, manageLeads: true, manageCalls: true, manageSupport: true,
+    manageStaff: true, manageTasks: true, manageHR: true, manageComms: true, manageSecurity: true
+  },
+  'Admin': {
+    viewDashboard: true, manageLeads: true, manageCalls: true, manageSupport: true,
+    manageStaff: true, manageTasks: true, manageHR: true, manageComms: true, manageSecurity: true
+  },
+  'Sales Manager': {
+    viewDashboard: true, manageLeads: true, manageCalls: true, manageSupport: false,
+    manageStaff: false, manageTasks: true, manageHR: false, manageComms: true, manageSecurity: false
+  },
+  'Call Agent': {
+    viewDashboard: true, manageLeads: true, manageCalls: true, manageSupport: false,
+    manageStaff: false, manageTasks: true, manageHR: false, manageComms: false, manageSecurity: false
+  },
+  'Support Agent': {
+    viewDashboard: true, manageLeads: false, manageCalls: true, manageSupport: true,
+    manageStaff: false, manageTasks: true, manageHR: false, manageComms: false, manageSecurity: false
+  },
+  'HR Specialist': {
+    viewDashboard: true, manageLeads: false, manageCalls: false, manageSupport: false,
+    manageStaff: true, manageTasks: true, manageHR: true, manageComms: false, manageSecurity: false
+  },
+  'Guest': {
+    viewDashboard: true, manageLeads: false, manageCalls: false, manageSupport: false,
+    manageStaff: false, manageTasks: false, manageHR: false, manageComms: false, manageSecurity: false
+  }
+};
+
+function getSafeRoleForSession(session: UserSession, isClientPortal: boolean): AccessRole {
+  if (isClientPortal && session.role === 'Super Admin') {
+    return 'Admin';
+  }
+  return session.role;
+}
+
 export default function App() {
   // Authentication user session state
   const [userSession, setUserSession] = useState<UserSession | null>(() => {
-    return safeJsonParse<UserSession | null>('crm_user_session', null);
+    const saved = safeJsonParse<UserSession | null>('crm_user_session', null);
+    if (!saved) return null;
+    if (isClientPortalSession(saved) && saved.role === 'Super Admin') {
+      return { ...saved, role: 'Admin' };
+    }
+    return saved;
   });
 
   // Check if opened as standalone mobile companion app (e.g. via QR code, direct URL, or PWA)
@@ -61,22 +117,175 @@ export default function App() {
         agentId: sp.get('agent') || 'AGT-101',
         token: sp.get('token') || ''
       };
-    } catch (e) {
+    } catch {
       return { active: false, agentId: 'AGT-101', token: '' };
     }
   });
 
-  // Call agents list with local storage persistence
-  const [callAgents, setCallAgents] = useState(() => {
-    try {
-      const saved = localStorage.getItem('crm_call_agents');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch (e) {}
-    return INITIAL_CALL_AGENTS;
+  // Session storage sync effect
+  useEffect(() => {
+    if (userSession) {
+      localStorage.setItem('crm_user_session', JSON.stringify(userSession));
+    } else {
+      localStorage.removeItem('crm_user_session');
+    }
+  }, [userSession]);
+
+  const handleLoginSuccess = (session: UserSession) => {
+    const isClient = isClientPortalSession(session);
+    const normalizedSession: UserSession = isClient && session.role === 'Super Admin'
+      ? { ...session, role: 'Admin' }
+      : session;
+    setUserSession(normalizedSession);
+  };
+
+  const handleLogout = () => {
+    localStorage.removeItem('crm_user_session');
+    setUserSession(null);
+  };
+
+  // Dedicated Mobile Companion App view
+  if (mobileMode.active) {
+    const sessionScope = userSession && isClientPortalSession(userSession) ? userSession.tenantId : undefined;
+    const callAgentsKey = getTenantStorageKey('crm_call_agents', sessionScope);
+    const callLogsKey = getTenantStorageKey('crm_call_logs', sessionScope);
+    const leadsKey = getTenantStorageKey('crm_leads', sessionScope);
+
+    const mobileAgents = safeJsonParse(callAgentsKey, sessionScope ? [] : INITIAL_CALL_AGENTS);
+    const mobileLeads = safeJsonParse<Lead[]>(leadsKey, sessionScope ? [] : INITIAL_LEADS);
+
+    return (
+      <div className="min-h-screen w-screen bg-[#031338] text-white flex flex-col font-sans antialiased overflow-x-hidden">
+        <header className="h-14 bg-[#041845] border-b border-[#1e3a8a]/50 px-3 sm:px-5 flex items-center justify-between shrink-0 z-50">
+          <div className="flex items-center gap-2.5">
+            <CRMLogo size="xs" darkTheme={true} showBorder={false} />
+            <div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-black tracking-wider text-white">EXPERT CALL AGENT</span>
+                <span className="px-1.5 py-0.5 rounded bg-[#0b74f0]/25 border border-[#16c2ff]/40 text-[#16c2ff] font-mono text-[9px] font-bold">
+                  Mobile Companion
+                </span>
+              </div>
+              <p className="text-[10px] text-[#16c2ff] font-mono">
+                Agent: {mobileAgents.find((a: any) => a.id === mobileMode.agentId)?.name || 'Authorized Agent'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <PWAInstallButton variant="secondary" label="Install App (PWA)" />
+            <button
+              onClick={() => {
+                const url = new URL(window.location.href);
+                url.searchParams.delete('mode');
+                url.searchParams.delete('agent');
+                url.searchParams.delete('token');
+                window.history.pushState({}, '', url.pathname);
+                setMobileMode({ active: false, agentId: 'AGT-101', token: '' });
+              }}
+              className="text-[10.5px] font-bold py-1.5 px-3 rounded-xl bg-[#082458] hover:bg-[#0b347a] text-sky-100 border border-[#1e3a8a] transition cursor-pointer"
+              title="Return to Desktop CRM"
+            >
+              Desktop CRM Portal
+            </button>
+          </div>
+        </header>
+
+        <div className="flex-1 flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <CallAgentMobileApp
+            agents={mobileAgents}
+            activeAgentId={mobileMode.agentId}
+            onSelectAgent={(id) => setMobileMode(prev => ({ ...prev, agentId: id }))}
+            leads={mobileLeads}
+            onCallSynced={(newLog) => {
+              const existing = safeJsonParse<CallLog[]>(callLogsKey, sessionScope ? [] : INITIAL_CALL_LOGS);
+              const nextLog: CallLog = { ...newLog, id: `CALL-${500 + existing.length + 1}` };
+              localStorage.setItem(callLogsKey, JSON.stringify([nextLog, ...existing]));
+            }}
+            isStandalone={true}
+            onClose={() => {
+              const url = new URL(window.location.href);
+              url.searchParams.delete('mode');
+              url.searchParams.delete('agent');
+              url.searchParams.delete('token');
+              window.history.pushState({}, '', url.pathname);
+              setMobileMode({ active: false, agentId: 'AGT-101', token: '' });
+            }}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (!userSession) {
+    return <Login onLoginSuccess={handleLoginSuccess} />;
+  }
+
+  const isClientPortal = isClientPortalSession(userSession);
+  const sessionScopeKey = isClientPortal ? `client-${userSession.tenantId}` : 'hq';
+
+  return (
+    <React.Fragment key={sessionScopeKey}>
+      <WorkspaceShell
+        userSession={userSession}
+        setUserSession={setUserSession}
+        onLogout={handleLogout}
+        isClientPortal={isClientPortal}
+      />
+    </React.Fragment>
+  );
+}
+
+interface WorkspaceShellProps {
+  userSession: UserSession;
+  setUserSession: React.Dispatch<React.SetStateAction<UserSession | null>>;
+  onLogout: () => void;
+  isClientPortal: boolean;
+}
+
+function WorkspaceShell({
+  userSession,
+  setUserSession,
+  onLogout,
+  isClientPortal,
+}: WorkspaceShellProps) {
+  const tenantScope = isClientPortal ? userSession.tenantId : undefined;
+  const leadsKey = getTenantStorageKey('crm_leads', tenantScope);
+  const callLogsKey = getTenantStorageKey('crm_call_logs', tenantScope);
+  const ticketsKey = getTenantStorageKey('crm_support_tickets', tenantScope);
+  const staffKey = getTenantStorageKey('crm_field_staff', tenantScope);
+  const tasksKey = getTenantStorageKey('crm_tasks', tenantScope);
+  const employeesKey = getTenantStorageKey('crm_employees', tenantScope);
+  const commsKey = getTenantStorageKey('crm_comms_logs', tenantScope);
+  const accessControlKey = getTenantStorageKey('crm_access_control', tenantScope);
+  const roleMapsKey = getTenantStorageKey('crm_security_role_maps', tenantScope);
+
+  // Tenant registry (live state for branch management & Super Admin controls)
+  const [tenants, setTenants] = useState<TenantWorkspace[]>(() => loadTenants());
+
+  // SaaS multi-tenant workspace state
+  const [saasPlanId, setSaasPlanId] = useState<string>(() => {
+    if (isClientPortal) {
+      return getTenantById(userSession.tenantId)?.planId || userSession.tenantPlanId || 'pro';
+    }
+    return userSession.tenantPlanId || localStorage.getItem('saas_active_plan_id') || 'enterprise';
   });
+
+  const [workspaceName, setWorkspaceName] = useState<string>(() => {
+    if (isClientPortal) {
+      return getTenantById(userSession.tenantId)?.name || userSession.tenantWorkspaceName || 'Client Workspace';
+    }
+    return userSession.tenantWorkspaceName || localStorage.getItem('saas_active_workspace') || 'Expert CRM HQ';
+  });
+
+  // Resolve active tenant record for BranchManager
+  const activeTenantId = isClientPortal
+    ? (userSession.tenantId || HQ_TENANT_ID)
+    : (tenants.find(t => t.name === workspaceName)?.id || HQ_TENANT_ID);
+
+  const activeTenantRecord = tenants.find(t => t.id === activeTenantId) || (isClientPortal ? undefined : tenants.find(t => t.id === HQ_TENANT_ID));
+  const activeBranches: Branch[] = activeTenantRecord?.branches || [];
+  const allowBranchCreation = activeTenantRecord?.allowBranchCreation !== false;
 
   // Global synchronized real-time call state
   const [globalCall, setGlobalCall] = useState<{
@@ -91,36 +300,6 @@ export default function App() {
     recordingDur: number;
   } | null>(null);
 
-  useEffect(() => {
-    const handleCallStateChange = (e: Event) => {
-      const detail = (e as CustomEvent).detail;
-      setGlobalCall(detail);
-    };
-
-    window.addEventListener('crm-call-state-change', handleCallStateChange);
-
-    // Global click-to-dial registry
-    (window as any).__triggerGlobalDial = (phone: string, name: string) => {
-      setActiveTab('calling');
-      setTimeout(() => {
-        if ((window as any).__crmStartCall) {
-          (window as any).__crmStartCall(phone, name);
-        }
-      }, 200);
-    };
-
-    return () => {
-      window.removeEventListener('crm-call-state-change', handleCallStateChange);
-      delete (window as any).__triggerGlobalDial;
-    };
-  }, []);
-
-  const formatCallTime = (secs: number) => {
-    const mm = String(Math.floor(secs / 60)).padStart(2, '0');
-    const ss = String(secs % 60).padStart(2, '0');
-    return `${mm}:${ss}`;
-  };
-
   // Navigation active state
   const [activeTab, setActiveTab] = useState<string>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -129,30 +308,34 @@ export default function App() {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [openClientOnboarding, setOpenClientOnboarding] = useState(false);
 
-  // SaaS multi-tenant states
-  const [saasPlanId, setSaasPlanId] = useState<string>(() => {
-    return localStorage.getItem('saas_active_plan_id') || 'enterprise';
-  });
-  const [workspaceName, setWorkspaceName] = useState<string>(() => {
-    return localStorage.getItem('saas_active_workspace') || 'Expert CRM HQ';
-  });
-
-  // Core Datasets State utilizing standard local storage persistent fallbacks
-  const [leads, setLeads] = useState<Lead[]>(() => safeJsonParse('crm_leads', INITIAL_LEADS));
+  // Core Datasets State — strictly isolated per tenant scope
+  const [leads, setLeads] = useState<Lead[]>(() =>
+    safeJsonParse(leadsKey, isClientPortal ? [] : INITIAL_LEADS)
+  );
 
   const [callLogs, setCallLogs] = useState<CallLog[]>(() => {
-    const parsed = safeJsonParse<CallLog[]>('crm_call_logs', []);
+    const parsed = safeJsonParse<CallLog[]>(callLogsKey, []);
+    if (isClientPortal) return Array.isArray(parsed) ? parsed : [];
     return Array.isArray(parsed) && parsed.length > 0 ? parsed : INITIAL_CALL_LOGS;
   });
 
-  const [supportTickets, setSupportTickets] = useState<SupportTicket[]>(() => safeJsonParse('crm_support_tickets', INITIAL_TICKETS));
+  const [supportTickets, setSupportTickets] = useState<SupportTicket[]>(() =>
+    safeJsonParse(ticketsKey, isClientPortal ? [] : INITIAL_TICKETS)
+  );
 
-  const [fieldStaff, setFieldStaff] = useState<FieldStaff[]>(() => safeJsonParse('crm_field_staff', INITIAL_STAFF));
+  const [fieldStaff, setFieldStaff] = useState<FieldStaff[]>(() =>
+    safeJsonParse(staffKey, isClientPortal ? [] : INITIAL_STAFF)
+  );
 
-  const [tasks, setTasks] = useState<Task[]>(() => safeJsonParse('crm_tasks', INITIAL_TASKS));
+  const [tasks, setTasks] = useState<Task[]>(() =>
+    safeJsonParse(tasksKey, isClientPortal ? [] : INITIAL_TASKS)
+  );
 
   const [employees, setEmployees] = useState<Employee[]>(() => {
-    const saved = localStorage.getItem('crm_employees');
+    if (isClientPortal) {
+      return safeJsonParse<Employee[]>(employeesKey, []);
+    }
+    const saved = localStorage.getItem(employeesKey);
     if (!saved) return INITIAL_EMPLOYEES;
     try {
       const parsed: Employee[] = JSON.parse(saved);
@@ -171,14 +354,32 @@ export default function App() {
     }
   });
 
-  const [commsLogs, setCommsLogs] = useState<CommsLog[]>(() => safeJsonParse('crm_comms_logs', INITIAL_COMMS));
-
-  const [accessControl, setAccessControl] = useState<AccessControl>(() =>
-    safeJsonParse('crm_access_control', { role: 'Super Admin', permissions: INITIAL_SECURITY.permissions })
+  const [commsLogs, setCommsLogs] = useState<CommsLog[]>(() =>
+    safeJsonParse(commsKey, isClientPortal ? [] : INITIAL_COMMS)
   );
 
+  const [accessControl, setAccessControl] = useState<AccessControl>(() => {
+    const safeRole = getSafeRoleForSession(userSession, isClientPortal);
+    const defaultPerms = DEFAULT_PERMISSIONS_MAP[safeRole] || DEFAULT_PERMISSIONS_MAP['Guest'];
+    const fallback: AccessControl = { role: safeRole, permissions: defaultPerms };
+    const saved = safeJsonParse<AccessControl | null>(accessControlKey, null);
+    if (!saved) return fallback;
+    if (isClientPortal && saved.role === 'Super Admin') {
+      return { role: 'Admin', permissions: DEFAULT_PERMISSIONS_MAP['Admin'] };
+    }
+    return saved;
+  });
+
   // Global Toasts/feedback message triggers
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'info' | 'warning' } | null>(null);
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'info' | 'warning' } | null>({
+    message: `Welcome back, ${userSession.name}!`,
+    type: 'success',
+  });
+
+  useEffect(() => {
+    const t = setTimeout(() => setToast(null), 4000);
+    return () => clearTimeout(t);
+  }, []);
 
   // Print overlay state
   const [printableDoc, setPrintableDoc] = useState<{
@@ -188,137 +389,84 @@ export default function App() {
   } | null>(null);
 
   useEffect(() => {
+    const handleCallStateChange = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      setGlobalCall(detail);
+    };
+
+    window.addEventListener('crm-call-state-change', handleCallStateChange);
+
+    (window as any).__triggerGlobalDial = (phone: string, name: string) => {
+      setActiveTab('calling');
+      setTimeout(() => {
+        if ((window as any).__crmStartCall) {
+          (window as any).__crmStartCall(phone, name);
+        }
+      }, 200);
+    };
+
     (window as any).__triggerGlobalPrint = (title: string, type: any, data: any) => {
       setPrintableDoc({ title, type, data });
     };
+
     return () => {
+      window.removeEventListener('crm-call-state-change', handleCallStateChange);
+      delete (window as any).__triggerGlobalDial;
       delete (window as any).__triggerGlobalPrint;
     };
   }, []);
 
-  // Sync to local storage
+  // Sync scoped datasets to local storage
   useEffect(() => {
-    localStorage.setItem('crm_leads', JSON.stringify(leads));
-  }, [leads]);
+    localStorage.setItem(leadsKey, JSON.stringify(leads));
+  }, [leads, leadsKey]);
   useEffect(() => {
-    localStorage.setItem('crm_call_logs', JSON.stringify(callLogs));
-  }, [callLogs]);
+    localStorage.setItem(callLogsKey, JSON.stringify(callLogs));
+  }, [callLogs, callLogsKey]);
   useEffect(() => {
-    localStorage.setItem('crm_support_tickets', JSON.stringify(supportTickets));
-  }, [supportTickets]);
+    localStorage.setItem(ticketsKey, JSON.stringify(supportTickets));
+  }, [supportTickets, ticketsKey]);
   useEffect(() => {
-    localStorage.setItem('crm_field_staff', JSON.stringify(fieldStaff));
-  }, [fieldStaff]);
+    localStorage.setItem(staffKey, JSON.stringify(fieldStaff));
+  }, [fieldStaff, staffKey]);
   useEffect(() => {
-    localStorage.setItem('crm_tasks', JSON.stringify(tasks));
-  }, [tasks]);
+    localStorage.setItem(tasksKey, JSON.stringify(tasks));
+  }, [tasks, tasksKey]);
   useEffect(() => {
-    localStorage.setItem('crm_employees', JSON.stringify(employees));
-  }, [employees]);
+    localStorage.setItem(employeesKey, JSON.stringify(employees));
+  }, [employees, employeesKey]);
   useEffect(() => {
-    localStorage.setItem('crm_comms_logs', JSON.stringify(commsLogs));
-  }, [commsLogs]);
+    localStorage.setItem(commsKey, JSON.stringify(commsLogs));
+  }, [commsLogs, commsKey]);
   useEffect(() => {
-    localStorage.setItem('crm_access_control', JSON.stringify(accessControl));
-  }, [accessControl]);
+    localStorage.setItem(accessControlKey, JSON.stringify(accessControl));
+  }, [accessControl, accessControlKey]);
 
-  // Sync SaaS states
+  // Sync global SaaS active workspace ONLY for HQ Super Admin
   useEffect(() => {
-    localStorage.setItem('saas_active_plan_id', saasPlanId);
-  }, [saasPlanId]);
+    if (!isClientPortal) {
+      localStorage.setItem('saas_active_plan_id', saasPlanId);
+    }
+  }, [saasPlanId, isClientPortal]);
   useEffect(() => {
-    localStorage.setItem('saas_active_workspace', workspaceName);
-  }, [workspaceName]);
+    if (!isClientPortal) {
+      localStorage.setItem('saas_active_workspace', workspaceName);
+    }
+  }, [workspaceName, isClientPortal]);
 
   // Safety tab routing for Super Admin restricted views
   useEffect(() => {
-    if (activeTab === 'saas' && accessControl.role !== 'Super Admin') {
+    if (activeTab === 'saas' && (accessControl.role !== 'Super Admin' || isClientPortal)) {
       setActiveTab('dashboard');
     }
-  }, [accessControl.role, activeTab]);
+  }, [accessControl.role, activeTab, isClientPortal]);
 
-  // Session storage sync effect
-  useEffect(() => {
-    if (userSession) {
-      localStorage.setItem('crm_user_session', JSON.stringify(userSession));
-    } else {
-      localStorage.removeItem('crm_user_session');
-    }
-  }, [userSession]);
+  const isSuperAdminHQ = accessControl.role === 'Super Admin' && !isClientPortal;
 
-  const handleLoginSuccess = (session: UserSession) => {
-    setUserSession(session);
-    
-    // Switch workspace name and billing plan dynamically to match the authenticated tenant's credentials
-    if (session.tenantWorkspaceName) {
-      setWorkspaceName(session.tenantWorkspaceName);
-    }
-    if (session.tenantPlanId) {
-      setSaasPlanId(session.tenantPlanId);
-    }
-    
-    // Auto-update active role
-    const defaultPermissionsMap = {
-      'Super Admin': {
-        viewDashboard: true, manageLeads: true, manageCalls: true, manageSupport: true,
-        manageStaff: true, manageTasks: true, manageHR: true, manageComms: true, manageSecurity: true
-      },
-      'Admin': {
-        viewDashboard: true, manageLeads: true, manageCalls: true, manageSupport: true,
-        manageStaff: true, manageTasks: true, manageHR: true, manageComms: true, manageSecurity: true
-      },
-      'Sales Manager': {
-        viewDashboard: true, manageLeads: true, manageCalls: true, manageSupport: false,
-        manageStaff: false, manageTasks: true, manageHR: false, manageComms: true, manageSecurity: false
-      },
-      'Call Agent': {
-        viewDashboard: true, manageLeads: true, manageCalls: true, manageSupport: false,
-        manageStaff: false, manageTasks: true, manageHR: false, manageComms: false, manageSecurity: false
-      },
-      'Support Agent': {
-        viewDashboard: true, manageLeads: false, manageCalls: true, manageSupport: true,
-        manageStaff: false, manageTasks: true, manageHR: false, manageComms: false, manageSecurity: false
-      },
-      'HR Specialist': {
-        viewDashboard: true, manageLeads: false, manageCalls: false, manageSupport: false,
-        manageStaff: true, manageTasks: true, manageHR: true, manageComms: false, manageSecurity: false
-      },
-      'Guest': {
-        viewDashboard: true, manageLeads: false, manageCalls: false, manageSupport: false,
-        manageStaff: false, manageTasks: false, manageHR: false, manageComms: false, manageSecurity: false
-      }
-    };
-    const permissions = defaultPermissionsMap[session.role] || defaultPermissionsMap['Guest'];
-    setAccessControl({ role: session.role, permissions });
-    
-    // Switch to first allowed tab
-    if (permissions.viewDashboard) {
-      setActiveTab('dashboard');
-    } else {
-      const allowedKey = Object.keys(permissions).find(k => k !== 'role' && permissions[k as keyof typeof permissions]);
-      const tabMap: Record<string, string> = {
-        viewDashboard: 'dashboard',
-        manageLeads: 'leads',
-        manageCalls: 'calling',
-        manageSupport: 'support',
-        manageStaff: 'staff',
-        manageTasks: 'tasks',
-        manageHR: 'payroll',
-        manageComms: 'comms',
-        manageSecurity: 'security'
-      };
-      if (allowedKey && tabMap[allowedKey]) {
-        setActiveTab(tabMap[allowedKey]);
-      } else {
-        setActiveTab('dashboard');
-      }
-    }
-    showToast(`Welcome back, ${session.name}!`);
-  };
-
-  const handleLogout = () => {
-    setUserSession(null);
-    showToast("Workspace security session terminated safely.", "info");
+  const formatCallTime = (secs: number) => {
+    const mm = String(Math.floor(secs / 60)).padStart(2, '0');
+    const ss = String(secs % 60).padStart(2, '0');
+    return `${mm}:${ss}`;
   };
 
   // Toast notifier trigger helper
@@ -327,6 +475,25 @@ export default function App() {
     setTimeout(() => {
       setToast(null);
     }, 4500);
+  };
+
+  // Multi-Branch handlers
+  const handleUpdateBranches = (nextBranches: Branch[]) => {
+    const updated = updateTenantBranches(activeTenantId, nextBranches);
+    setTenants(updated);
+  };
+
+  const handleToggleAllowBranchCreation = (allow: boolean) => {
+    if (!isSuperAdminHQ) {
+      showToast('Only Super Admin can enable or disable branch creation.', 'warning');
+      return;
+    }
+    const updated = setTenantAllowBranchCreation(activeTenantId, allow);
+    setTenants(updated);
+    showToast(
+      `Branch creation ${allow ? 'enabled' : 'disabled'} for ${activeTenantRecord?.name || workspaceName}.`,
+      allow ? 'success' : 'warning'
+    );
   };
 
   // State Updates handler triggers
@@ -352,7 +519,6 @@ export default function App() {
     };
     setCallLogs(prev => [log, ...prev]);
     
-    // Auto-schedule an interaction task if answered
     if (newLog.type === 'Answered') {
       const associatedTask: Task = {
         id: `TSK-${900 + tasks.length + 1}`,
@@ -388,7 +554,6 @@ export default function App() {
       return [...parsedLogs, ...prev];
     });
 
-    // Bulk schedule follow-up Tasks for any "Answered" calls
     const answeredLogs = newLogs.filter(log => log.type === 'Answered');
     if (answeredLogs.length > 0) {
       setTasks(prev => {
@@ -430,7 +595,6 @@ export default function App() {
   };
 
   const handleDispatchTask = (staffId: string, taskTitle: string, description: string) => {
-    // Generate task
     const t: Task = {
       id: `TSK-${900 + tasks.length + 1}`,
       title: `${taskTitle} (Dispatched)`,
@@ -441,7 +605,6 @@ export default function App() {
     };
     setTasks(prev => [t, ...prev]);
 
-    // Update field staff metadata
     setFieldStaff(prev => prev.map(s => s.id === staffId ? {
       ...s,
       status: 'On Route',
@@ -513,92 +676,51 @@ export default function App() {
   };
 
   const handleUpdateRole = (role: AccessRole) => {
-    // Standard role mappings for initial simulation bindings
-    let updatedPermissions = { ...INITIAL_SECURITY.permissions };
-    
-    // First, try to read the custom configured mappings from localStorage
-    const savedMaps = localStorage.getItem('crm_security_role_maps');
+    // Strictly block Super Admin escalation/impersonation inside client portals
+    if (isClientPortal && role === 'Super Admin') {
+      showToast('Access restricted: Super Admin role is not available in client portals.', 'warning');
+      return;
+    }
+
+    let updatedPermissions = {
+      ...(DEFAULT_PERMISSIONS_MAP[role] || INITIAL_SECURITY.permissions)
+    };
+
+    const savedMaps = localStorage.getItem(roleMapsKey);
     if (savedMaps) {
       try {
         const parsed = JSON.parse(savedMaps);
         if (parsed[role]) {
           updatedPermissions = { ...updatedPermissions, ...parsed[role] };
-          setAccessControl({ role, permissions: updatedPermissions });
-          const matchingUser = PRESET_CREDENTIALS.find(p => p.role === role);
-          if (matchingUser) {
-            setUserSession({
-              name: matchingUser.name,
-              email: matchingUser.email,
-              role: matchingUser.role,
-              avatar: matchingUser.avatar
-            });
-          } else {
-            setUserSession(prev => prev ? { ...prev, role } : null);
-          }
-          return;
         }
       } catch (e) {
         console.error("Error reading saved maps for role", e);
       }
     }
 
-    if (role === 'Guest') {
-      updatedPermissions = {
-        viewDashboard: true,
-        manageLeads: false,
-        manageCalls: false,
-        manageSupport: false,
-        manageStaff: false,
-        manageTasks: false,
-        manageHR: false,
-        manageComms: false,
-        manageSecurity: false
-      };
-    } else if (role === 'Support Agent') {
-      updatedPermissions = {
-        ...updatedPermissions,
-        manageSupport: true,
-        manageCalls: true,
-        manageHR: false,
-        manageSecurity: false
-      };
-    } else if (role === 'Sales Manager') {
-      updatedPermissions = {
-        ...updatedPermissions,
-        manageLeads: true,
-        manageCalls: true,
-        manageComms: true,
-        manageHR: false,
-        manageSecurity: false
-      };
-    } else if (role === 'Call Agent') {
-      updatedPermissions = {
-        ...updatedPermissions,
-        viewDashboard: true,
-        manageLeads: true,
-        manageCalls: true,
-        manageSupport: false,
-        manageStaff: false,
-        manageTasks: true,
-        manageHR: false,
-        manageComms: false,
-        manageSecurity: false
-      };
-    }
-    
     setAccessControl({ role, permissions: updatedPermissions });
 
-    // Synchronize active user session to match the simulated role!
-    const matchingUser = PRESET_CREDENTIALS.find(p => p.role === role);
-    if (matchingUser) {
-      setUserSession({
-        name: matchingUser.name,
-        email: matchingUser.email,
-        role: matchingUser.role,
-        avatar: matchingUser.avatar
-      });
+    if (isClientPortal) {
+      // Preserve tenant identity & workspace scope when switching simulated roles
+      setUserSession(prev => prev ? {
+        ...prev,
+        role,
+        tenantId: userSession.tenantId,
+        tenantWorkspaceName: userSession.tenantWorkspaceName,
+        tenantPlanId: userSession.tenantPlanId,
+      } : null);
     } else {
-      setUserSession(prev => prev ? { ...prev, role } : null);
+      const matchingUser = PRESET_CREDENTIALS.find(p => p.role === role);
+      if (matchingUser) {
+        setUserSession({
+          name: matchingUser.name,
+          email: matchingUser.email,
+          role: matchingUser.role,
+          avatar: matchingUser.avatar
+        });
+      } else {
+        setUserSession(prev => prev ? { ...prev, role } : null);
+      }
     }
   };
 
@@ -614,13 +736,14 @@ export default function App() {
 
   // Check Permissions helper
   const hasAccess = (permission: keyof AccessControl['permissions']) => {
-    return accessControl.permissions[permission] || accessControl.role === 'Super Admin';
+    return accessControl.permissions[permission] || (accessControl.role === 'Super Admin' && !isClientPortal);
   };
 
   // Master Sidebar List Items
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, permission: 'viewDashboard' },
     { id: 'saas', label: 'Tenants', icon: Sparkles, permission: 'viewDashboard' },
+    { id: 'branches', label: 'Branches', icon: Building2, permission: 'viewDashboard' },
     { id: 'leads', label: 'Lead & Sales', icon: Target, permission: 'manageLeads' },
     { id: 'calling', label: 'Calling', icon: Phone, permission: 'manageCalls' },
     { id: 'support', label: 'Customer Support', icon: Headphones, permission: 'manageSupport' },
@@ -631,78 +754,8 @@ export default function App() {
     { id: 'security', label: 'Security & Access', icon: Lock, permission: 'manageSecurity' },
   ];
 
-  // Dedicated Mobile Companion App view (e.g. agent scanned QR code, clicked direct link, or opened PWA)
-  if (mobileMode.active) {
-    return (
-      <div className="min-h-screen w-screen bg-[#031338] text-white flex flex-col font-sans antialiased overflow-x-hidden">
-        {/* Top Mobile Companion Navigation Bar */}
-        <header className="h-14 bg-[#041845] border-b border-[#1e3a8a]/50 px-3 sm:px-5 flex items-center justify-between shrink-0 z-50">
-          <div className="flex items-center gap-2.5">
-            <CRMLogo size="xs" darkTheme={true} showBorder={false} />
-            <div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-black tracking-wider text-white">EXPERT CALL AGENT</span>
-                <span className="px-1.5 py-0.5 rounded bg-[#0b74f0]/25 border border-[#16c2ff]/40 text-[#16c2ff] font-mono text-[9px] font-bold">
-                  Mobile Companion
-                </span>
-              </div>
-              <p className="text-[10px] text-[#16c2ff] font-mono">
-                Agent: {callAgents.find(a => a.id === mobileMode.agentId)?.name || 'Authorized Agent'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <PWAInstallButton variant="secondary" label="Install App (PWA)" />
-            
-            <button
-              onClick={() => {
-                const url = new URL(window.location.href);
-                url.searchParams.delete('mode');
-                url.searchParams.delete('agent');
-                url.searchParams.delete('token');
-                window.history.pushState({}, '', url.pathname);
-                setMobileMode({ active: false, agentId: 'AGT-101', token: '' });
-              }}
-              className="text-[10.5px] font-bold py-1.5 px-3 rounded-xl bg-[#082458] hover:bg-[#0b347a] text-sky-100 border border-[#1e3a8a] transition cursor-pointer"
-              title="Return to Desktop CRM"
-            >
-              Desktop CRM Portal
-            </button>
-          </div>
-        </header>
-
-        {/* Mobile View Container */}
-        <div className="flex-1 flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
-          <CallAgentMobileApp
-            agents={callAgents}
-            activeAgentId={mobileMode.agentId}
-            onSelectAgent={(id) => setMobileMode(prev => ({ ...prev, agentId: id }))}
-            leads={leads}
-            onCallSynced={(newLog) => {
-              handleLogCall(newLog);
-            }}
-            isStandalone={true}
-            onClose={() => {
-              const url = new URL(window.location.href);
-              url.searchParams.delete('mode');
-              url.searchParams.delete('agent');
-              url.searchParams.delete('token');
-              window.history.pushState({}, '', url.pathname);
-              setMobileMode({ active: false, agentId: 'AGT-101', token: '' });
-            }}
-          />
-        </div>
-      </div>
-    );
-  }
-
-  if (!userSession) {
-    return <Login onLoginSuccess={handleLoginSuccess} />;
-  }
-
   const visibleNavItems = navItems.filter(
-    (item) => item.id !== 'saas' || accessControl.role === 'Super Admin'
+    (item) => item.id !== 'saas' || isSuperAdminHQ
   );
   const activeNavItem = visibleNavItems.find((n) => n.id === activeTab) || visibleNavItems[0];
   const ActiveHeaderIcon = activeTab === 'dashboard' ? Home : (activeNavItem?.icon || Home);
@@ -763,12 +816,11 @@ export default function App() {
         </div>
       )}
 
-      {/* Primary Left Navigation Panel - Login Midnight Navy Gradient without Logo */}
+      {/* Primary Left Navigation Panel */}
       <aside 
         id="side-nav"
         className={`${sidebarOpen ? 'w-60' : 'w-0 lg:w-16'} bg-gradient-to-b from-[#041845] via-[#082458] to-[#031338] text-slate-100 flex flex-col justify-between shrink-0 transition-all duration-300 z-40 relative h-full border-r border-[#0b2b6b]/70 overflow-hidden`}
       >
-        {/* Subtle Architectural Skyline Backdrop */}
         <svg
           viewBox="0 0 240 120"
           preserveAspectRatio="none"
@@ -789,9 +841,9 @@ export default function App() {
 
         <div className="relative z-10 flex-1 overflow-y-auto">
           {/* Sidebar Brand Logo Slot */}
-          <div className={`${sidebarOpen ? (accessControl.role === 'Super Admin' ? 'px-3 pt-3 pb-2.5' : 'px-4 py-4') : 'px-2 py-3.5'} border-b border-white/10 flex items-center justify-between min-h-[64px]`}>
+          <div className={`${sidebarOpen ? (isSuperAdminHQ ? 'px-3 pt-3 pb-2.5' : 'px-4 py-4') : 'px-2 py-3.5'} border-b border-white/10 flex items-center justify-between min-h-[64px]`}>
             {sidebarOpen ? (
-              accessControl.role === 'Super Admin' ? (
+              isSuperAdminHQ ? (
                 <button
                   type="button"
                   onClick={() => setActiveTab('dashboard')}
@@ -807,7 +859,7 @@ export default function App() {
               ) : (
                 <div className="min-w-0">
                   <p className="text-xs font-extrabold tracking-wide text-white truncate">
-                    {workspaceName}
+                    {activeTenantRecord?.name || workspaceName}
                   </p>
                   <p className="text-[10px] font-medium text-[#16c2ff] truncate mt-0.5">
                     {accessControl.role}
@@ -853,7 +905,7 @@ export default function App() {
                   </div>
                   
                   {sidebarOpen && !permitted && <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
-                  {sidebarOpen && permitted && (item.id === 'saas' || item.id === 'calling') && (
+                  {sidebarOpen && permitted && (item.id === 'saas' || item.id === 'calling' || item.id === 'branches') && (
                     <ChevronRight className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-white' : 'text-slate-400'}`} />
                   )}
                 </button>
@@ -862,7 +914,7 @@ export default function App() {
           </nav>
         </div>
 
-        {/* Clean Sidebar Footer (Version + Quick Logout) */}
+        {/* Clean Sidebar Footer */}
         <div className="relative z-10 px-4 py-3.5 border-t border-white/10 flex items-center justify-between gap-2 shrink-0">
           {sidebarOpen ? (
             <>
@@ -872,7 +924,7 @@ export default function App() {
               </div>
               <button
                 type="button"
-                onClick={handleLogout}
+                onClick={onLogout}
                 className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-sky-100 hover:text-white bg-white/10 hover:bg-white/20 px-2.5 py-1 rounded-lg transition cursor-pointer"
                 title="Log Out"
               >
@@ -883,7 +935,7 @@ export default function App() {
           ) : (
             <button
               type="button"
-              onClick={handleLogout}
+              onClick={onLogout}
               className="mx-auto p-1.5 text-sky-100 hover:text-white hover:bg-white/15 rounded-lg transition cursor-pointer"
               title="Log Out"
             >
@@ -918,7 +970,7 @@ export default function App() {
 
           <div className="flex items-center gap-3 sm:gap-4">
             {/* Super Admin Direct Client Onboarding CTA */}
-            {accessControl.role === 'Super Admin' && (
+            {isSuperAdminHQ && (
               <button
                 type="button"
                 onClick={() => {
@@ -1056,7 +1108,7 @@ export default function App() {
               {userMenuOpen && (
                 <div className="absolute right-0 mt-2 w-60 bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden z-50">
                   <div className="px-4 py-3 border-b border-slate-100 bg-[#eef4fb]/60">
-                    <p className="text-xs font-bold text-[#082458] truncate">{userSession?.name || 'Super Admin'}</p>
+                    <p className="text-xs font-bold text-[#082458] truncate">{userSession?.name || 'Admin'}</p>
                     <p className="text-[11px] text-slate-500 truncate">{userSession?.email}</p>
                     <span className="inline-block mt-1.5 px-2 py-0.5 rounded-md bg-[#eef4fb] text-[#0b74f0] border border-[#0b74f0]/20 text-[10px] font-bold">
                       {accessControl.role}
@@ -1078,7 +1130,7 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         setUserMenuOpen(false);
-                        handleLogout();
+                        onLogout();
                       }}
                       className="w-full px-3 py-2 text-left text-xs font-semibold text-rose-600 hover:bg-rose-50 rounded-xl flex items-center gap-2 cursor-pointer"
                     >
@@ -1104,12 +1156,20 @@ export default function App() {
               employees={employees}
               commsLogs={commsLogs}
               userRole={accessControl.role}
+              isClientPortal={isClientPortal}
+              tenantScope={tenantScope}
+              workspaceName={activeTenantRecord?.name || workspaceName}
+              branchesCount={activeBranches.length || 1}
               onNavigate={(tab) => {
-                const navItem = navItems.find(n => n.id === tab);
+                if (tab === 'saas' && !isSuperAdminHQ) {
+                  setActiveTab('dashboard');
+                  return;
+                }
+                const navItem = visibleNavItems.find(n => n.id === tab);
                 if (navItem && hasAccess(navItem.permission as any)) {
                   setActiveTab(tab);
                 } else {
-                  showToast(`Access Denied: Impersonating ${accessControl.role} role restricts this view`, "warning");
+                  showToast(`Access Denied: Role ${accessControl.role} restricts this view`, "warning");
                 }
               }}
               onAddLeadOpen={() => { setActiveTab('leads'); }}
@@ -1121,14 +1181,14 @@ export default function App() {
               onCreateTaskOpen={() => { setActiveTab('tasks'); }}
               onAddEmployeeOpen={() => { setActiveTab('payroll'); }}
               onProcessPayroll={() => { setActiveTab('payroll'); }}
-              onClientOnboardingOpen={() => {
+              onClientOnboardingOpen={isSuperAdminHQ ? () => {
                 setOpenClientOnboarding(true);
                 setActiveTab('saas');
-              }}
+              } : undefined}
             />
           )}
 
-          {activeTab === 'saas' && accessControl.role === 'Super Admin' && (
+          {activeTab === 'saas' && isSuperAdminHQ && (
             <SaaSWorkspacePanel 
               currentPlanId={saasPlanId}
               onUpdatePlan={setSaasPlanId}
@@ -1137,6 +1197,20 @@ export default function App() {
               showToast={showToast}
               openOnboarding={openClientOnboarding}
               onOnboardingOpened={() => setOpenClientOnboarding(false)}
+              onTenantsUpdated={setTenants}
+            />
+          )}
+
+          {activeTab === 'branches' && (
+            <BranchManager
+              workspaceName={activeTenantRecord?.name || workspaceName}
+              branches={activeBranches}
+              allowBranchCreation={allowBranchCreation}
+              isSuperAdmin={isSuperAdminHQ}
+              isClientPortal={isClientPortal}
+              onUpdateBranches={handleUpdateBranches}
+              onToggleAllowBranchCreation={isSuperAdminHQ ? handleToggleAllowBranchCreation : undefined}
+              showToast={showToast}
             />
           )}
 
@@ -1146,6 +1220,7 @@ export default function App() {
               onAddLead={handleAddLead}
               onUpdateLeadStatus={handleUpdateLeadStatus}
               onSendWhatsAppLog={handleAddCommLog}
+              tenantScope={tenantScope}
             />
           )}
 
@@ -1159,6 +1234,7 @@ export default function App() {
               userSession={userSession}
               accessControl={accessControl}
               leads={leads}
+              tenantScope={tenantScope}
             />
           </div>
 
@@ -1169,6 +1245,7 @@ export default function App() {
               onAddTicket={handleAddTicket}
               onUpdateTicketStatus={handleUpdateTicketStatus}
               onAddAiResponse={handleAddAiResponse}
+              tenantScope={tenantScope}
             />
           )}
 
@@ -1176,6 +1253,7 @@ export default function App() {
             <FieldStaffManager 
               fieldStaff={fieldStaff}
               onDispatchTask={handleDispatchTask}
+              tenantScope={tenantScope}
             />
           )}
 
@@ -1190,6 +1268,7 @@ export default function App() {
               onUpdateTaskStatus={handleUpdateTaskStatus}
               onDeleteTask={handleDeleteTask}
               onTasksUpdate={setTasks}
+              tenantScope={tenantScope}
             />
           )}
 
@@ -1200,6 +1279,7 @@ export default function App() {
               onDisburseAll={handleDisburseAll}
               onUpdateEmployee={handleUpdateEmployee}
               onDeleteEmployee={handleDeleteEmployee}
+              tenantScope={tenantScope}
             />
           )}
 
@@ -1209,6 +1289,7 @@ export default function App() {
               leads={leads}
               onAddCommLog={handleAddCommLog}
               accessControl={accessControl}
+              tenantScope={tenantScope}
             />
           )}
 
@@ -1217,6 +1298,11 @@ export default function App() {
               accessControl={accessControl}
               onUpdateRole={handleUpdateRole}
               onTogglePermission={handleTogglePermission}
+              isClientPortal={isClientPortal}
+              tenantId={activeTenantId}
+              tenantName={activeTenantRecord?.name || workspaceName}
+              currentUserName={userSession.name}
+              currentUserEmail={userSession.email}
             />
           )}
         </section>
@@ -1227,7 +1313,7 @@ export default function App() {
         isOpen={!!printableDoc}
         onClose={() => setPrintableDoc(null)}
         document={printableDoc}
-        userEmail={userSession?.email || 'expertaidtech@gmail.com'}
+        userEmail={userSession?.email || (isClientPortal ? '' : 'expertaidtech@gmail.com')}
         leads={leads}
         onSendWhatsAppLog={handleAddCommLog}
       />
@@ -1241,7 +1327,7 @@ export default function App() {
             </div>
             <div className="flex-1 space-y-1">
               <span className="text-[10px] font-mono tracking-widest text-emerald-400 font-bold uppercase block">
-                🔔 Live Incoming CRM Call
+                Live Incoming CRM Call
               </span>
               <h4 className="text-sm font-extrabold tracking-tight text-white">{globalCall.dialName}</h4>
               <p className="text-[10px] font-mono text-sky-200">{globalCall.dialNumber}</p>
@@ -1285,7 +1371,7 @@ export default function App() {
             <div className="w-2.5 h-2.5 bg-emerald-500 rounded-full animate-ping" />
             <div>
               <span className="text-[8px] font-mono tracking-wider text-[#16c2ff] font-bold uppercase block">
-                ☎️ Connected
+                Connected
               </span>
               <h4 className="text-[11px] font-bold text-white truncate max-w-[140px]">
                 {globalCall.dialName}

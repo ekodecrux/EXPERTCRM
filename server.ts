@@ -1,6 +1,7 @@
 import express from "express";
 import path from "path";
 import fs from "fs";
+import crypto from "crypto";
 import { GoogleGenAI } from "@google/genai";
 
 // Ensure process listens on 3000 behind nginx in dev, or PORT in standalone Cloud Run deployment
@@ -656,6 +657,350 @@ Expert Support Desk`;
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Content-Length", Buffer.byteLength(htmlBundle));
     res.send(htmlBundle);
+  });
+
+  // =====================================================================
+  // ZKTeco Biometric Attendance Integration (ADMS Push + REST Sync API)
+  // =====================================================================
+  const zkDevicesStore: any[] = [];
+  const zkPunchesStore: any[] = [];
+
+  const sanitizeScope = (raw: unknown): string => {
+    const cleaned = String(raw || "hq").trim().replace(/[^a-zA-Z0-9_-]/g, "");
+    return cleaned || "hq";
+  };
+
+  const sanitizeText = (raw: unknown, maxLen = 120): string => {
+    return String(raw || "").replace(/[\x00-\x1F\x7F]/g, " ").trim().slice(0, maxLen);
+  };
+
+  const isValidTimestamp = (ts: string): boolean => {
+    return /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/.test(ts);
+  };
+
+  const mapZKPunchType = (code: string): string => {
+    const c = String(code || "0").trim();
+    switch (c) {
+      case "1":
+      case "Check-Out":
+        return "Check-Out";
+      case "2":
+      case "Break-Out":
+        return "Break-Out";
+      case "3":
+      case "Break-In":
+        return "Break-In";
+      case "4":
+      case "OT-In":
+        return "OT-In";
+      case "5":
+      case "OT-Out":
+        return "OT-Out";
+      default:
+        return "Check-In";
+    }
+  };
+
+  const mapZKVerifyMode = (code: string): string => {
+    const c = String(code || "1").trim();
+    switch (c) {
+      case "0":
+      case "Password":
+        return "Password";
+      case "2":
+      case "4":
+      case "Card":
+        return "Card";
+      case "15":
+      case "Face":
+        return "Face";
+      case "25":
+      case "Palm":
+        return "Palm";
+      default:
+        return "Fingerprint";
+    }
+  };
+
+  const verifyAdmsSecretIfConfigured = (req: express.Request): boolean => {
+    const expected = process.env.ZKTECO_ADMS_KEY;
+    if (!expected || expected.trim() === "") return true;
+    const provided = String(
+      req.headers["x-zkteco-key"] || req.query.key || ""
+    );
+    const a = Buffer.from(provided);
+    const b = Buffer.from(expected.trim());
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  };
+
+  // Helper to deduplicate and insert punches
+  const ingestZKPunches = (entries: any[]): { added: number; duplicates: number } => {
+    const seen = new Set(
+      zkPunchesStore.map(
+        (p) => `${p.tenantScope}|${p.deviceSerial}|${p.biometricUserId}|${p.timestamp}`
+      )
+    );
+    let added = 0;
+    let duplicates = 0;
+    for (const entry of entries) {
+      const key = `${entry.tenantScope}|${entry.deviceSerial}|${entry.biometricUserId}|${entry.timestamp}`;
+      if (seen.has(key)) {
+        duplicates++;
+        continue;
+      }
+      seen.add(key);
+      zkPunchesStore.unshift(entry);
+      added++;
+    }
+    // Bound in-memory store to most recent 25,000 punches
+    if (zkPunchesStore.length > 25000) {
+      zkPunchesStore.length = 25000;
+    }
+    return { added, duplicates };
+  };
+
+  // 1. ZKTeco ADMS / iClock Handshake (GET /iclock/cdata?SN=SERIAL&options=all)
+  app.get("/iclock/cdata", (req, res) => {
+    if (!verifyAdmsSecretIfConfigured(req)) {
+      return res.status(401).type("text/plain").send("UNAUTHORIZED");
+    }
+    const sn = sanitizeText(req.query.SN || req.query.sn, 64).toUpperCase();
+    if (!sn) {
+      return res.status(400).type("text/plain").send("MISSING_SN");
+    }
+    const device = zkDevicesStore.find(
+      (d) => d.serialNumber.toUpperCase() === sn && d.enabled !== false
+    );
+    if (device) {
+      device.status = "Online";
+      device.lastSyncAt = new Date().toISOString();
+    }
+    // Standard ZKTeco ADMS server options handshake response
+    const config = [
+      `GET OPTION FROM: ${sn}`,
+      "ATTLOGStamp=None",
+      "OPERLOGStamp=9999",
+      "ATTPHOTOStamp=None",
+      "ErrorDelay=30",
+      "Delay=10",
+      "TransTimes=00:00;14:05",
+      "TransInterval=1",
+      "TransFlag=TransData AttLog\tOpLog",
+      "TimeZone=5.5",
+      "Realtime=1",
+      "Encrypt=0",
+    ].join("\n");
+    return res.status(200).type("text/plain").send(config + "\n");
+  });
+
+  // 2. ZKTeco ADMS / iClock Push Attendance Log Ingestion (POST /iclock/cdata?SN=SERIAL&table=ATTLOG)
+  app.post(
+    "/iclock/cdata",
+    express.text({ type: ["text/plain", "application/octet-stream"], limit: "2mb" }),
+    (req, res) => {
+      if (!verifyAdmsSecretIfConfigured(req)) {
+        return res.status(401).type("text/plain").send("UNAUTHORIZED");
+      }
+      const sn = sanitizeText(req.query.SN || req.query.sn, 64).toUpperCase();
+      const table = sanitizeText(req.query.table || "ATTLOG", 32).toUpperCase();
+      if (!sn) {
+        return res.status(400).type("text/plain").send("MISSING_SN");
+      }
+
+      const device = zkDevicesStore.find(
+        (d) => d.serialNumber.toUpperCase() === sn && d.enabled !== false
+      );
+      if (!device) {
+        return res.status(403).type("text/plain").send("DEVICE_NOT_REGISTERED");
+      }
+
+      if (table !== "ATTLOG") {
+        device.status = "Online";
+        device.lastSyncAt = new Date().toISOString();
+        return res.status(200).type("text/plain").send("OK: 0\n");
+      }
+
+      const bodyText = typeof req.body === "string" ? req.body : "";
+      const lines = bodyText.split(/\r?\n/).filter((l) => l.trim().length > 0).slice(0, 5000);
+      const parsed: any[] = [];
+
+      for (const line of lines) {
+        const parts = line.split(/\t|,/).map((s) => s.trim());
+        if (parts.length < 2) continue;
+        const bioId = sanitizeText(parts[0], 32);
+        const rawTs = sanitizeText(parts[1], 32).replace("T", " ");
+        if (!bioId || !isValidTimestamp(rawTs)) continue;
+        const normalizedTs = rawTs.length === 16 ? `${rawTs}:00` : rawTs;
+        const [datePart, timePart] = normalizedTs.split(" ");
+        parsed.push({
+          id: `ZK-${crypto.randomBytes(5).toString("hex").toUpperCase()}`,
+          tenantScope: device.tenantScope,
+          deviceId: device.id,
+          deviceSerial: device.serialNumber,
+          deviceName: device.name,
+          biometricUserId: bioId,
+          timestamp: normalizedTs,
+          date: datePart,
+          time: (timePart || "00:00").slice(0, 5),
+          punchType: mapZKPunchType(parts[2] || "0"),
+          verifyMode: mapZKVerifyMode(parts[3] || "1"),
+          workCode: sanitizeText(parts[4] || "", 16),
+          source: "ADMS Push",
+        });
+      }
+
+      const { added } = ingestZKPunches(parsed);
+      device.status = "Online";
+      device.lastSyncAt = new Date().toISOString();
+      device.totalLogsSynced = (device.totalLogsSynced || 0) + added;
+
+      return res.status(200).type("text/plain").send(`OK: ${added}\n`);
+    }
+  );
+
+  // 3. ZKTeco ADMS Polling / Heartbeat endpoints
+  app.get("/iclock/getrequest", (req, res) => {
+    if (!verifyAdmsSecretIfConfigured(req)) {
+      return res.status(401).type("text/plain").send("UNAUTHORIZED");
+    }
+    const sn = sanitizeText(req.query.SN || req.query.sn, 64).toUpperCase();
+    const device = zkDevicesStore.find((d) => d.serialNumber.toUpperCase() === sn);
+    if (device && device.enabled !== false) {
+      device.status = "Online";
+      device.lastSyncAt = new Date().toISOString();
+    }
+    return res.status(200).type("text/plain").send("OK\n");
+  });
+
+  app.post("/iclock/devicecmd", (_req, res) => {
+    return res.status(200).type("text/plain").send("OK\n");
+  });
+
+  // 4. REST: List registered ZKTeco devices (strictly tenant-scoped)
+  app.get("/api/zkteco/devices", (req, res) => {
+    const scope = sanitizeScope(req.query.tenantScope);
+    const devices = zkDevicesStore.filter((d) => d.tenantScope === scope);
+    return res.json({ devices });
+  });
+
+  // 5. REST: Register / upsert ZKTeco device(s)
+  app.post("/api/zkteco/devices", (req, res) => {
+    const scope = sanitizeScope(req.body?.tenantScope);
+    const serialNumber = sanitizeText(req.body?.serialNumber, 64).toUpperCase();
+    const name = sanitizeText(req.body?.name, 80);
+    if (!serialNumber || !name) {
+      return res.status(400).json({ error: "Device name and serial number are required." });
+    }
+
+    const existing = zkDevicesStore.find(
+      (d) => d.tenantScope === scope && d.serialNumber === serialNumber
+    );
+    if (existing) {
+      existing.name = name;
+      existing.model = sanitizeText(req.body?.model || existing.model, 64);
+      existing.branchName = sanitizeText(req.body?.branchName || existing.branchName, 80);
+      existing.ipAddress = sanitizeText(req.body?.ipAddress || existing.ipAddress, 45);
+      existing.port = Number(req.body?.port) || existing.port || 4370;
+      existing.protocol = sanitizeText(req.body?.protocol || existing.protocol, 32);
+      existing.timezone = sanitizeText(req.body?.timezone || existing.timezone, 40);
+      existing.enabled = req.body?.enabled !== undefined ? Boolean(req.body.enabled) : existing.enabled;
+      return res.json({ device: existing });
+    }
+
+    // Prevent two different tenants from claiming the exact same physical serial number
+    const claimedElsewhere = zkDevicesStore.some(
+      (d) => d.serialNumber === serialNumber && d.tenantScope !== scope
+    );
+    if (claimedElsewhere) {
+      return res.status(409).json({
+        error: "This ZKTeco device serial number is already registered to another workspace.",
+      });
+    }
+
+    const newDevice = {
+      id: sanitizeText(req.body?.id || `ZKD-${Date.now().toString().slice(-6)}`, 40),
+      tenantScope: scope,
+      name,
+      serialNumber,
+      model: sanitizeText(req.body?.model || "ZKTeco F18", 64),
+      branchName: sanitizeText(req.body?.branchName || "Head Office", 80),
+      ipAddress: sanitizeText(req.body?.ipAddress || "", 45),
+      port: Number(req.body?.port) || 4370,
+      protocol: sanitizeText(req.body?.protocol || "ADMS Push", 32),
+      timezone: sanitizeText(req.body?.timezone || "Asia/Kolkata", 40),
+      status: "Standby",
+      enabled: req.body?.enabled !== false,
+      lastSyncAt: req.body?.lastSyncAt || undefined,
+      totalLogsSynced: Number(req.body?.totalLogsSynced) || 0,
+      registeredUsers: Number(req.body?.registeredUsers) || 0,
+      createdAt: new Date().toISOString().split("T")[0],
+    };
+
+    zkDevicesStore.push(newDevice);
+    return res.status(201).json({ device: newDevice });
+  });
+
+  // 6. REST: Delete a ZKTeco device (tenant-scoped)
+  app.delete("/api/zkteco/devices/:id", (req, res) => {
+    const scope = sanitizeScope(req.query.tenantScope);
+    const id = sanitizeText(req.params.id, 40);
+    const idx = zkDevicesStore.findIndex((d) => d.id === id && d.tenantScope === scope);
+    if (idx === -1) {
+      return res.status(404).json({ error: "Device not found in this workspace." });
+    }
+    zkDevicesStore.splice(idx, 1);
+    return res.json({ success: true });
+  });
+
+  // 7. REST: Fetch synchronized biometric punches (tenant-scoped, optional month filter)
+  app.get("/api/zkteco/punches", (req, res) => {
+    const scope = sanitizeScope(req.query.tenantScope);
+    const monthKey = sanitizeText(req.query.monthKey, 7); // YYYY-MM
+    let punches = zkPunchesStore.filter((p) => p.tenantScope === scope);
+    if (/^\d{4}-\d{2}$/.test(monthKey)) {
+      punches = punches.filter((p) => String(p.date || "").startsWith(monthKey));
+    }
+    const devices = zkDevicesStore.filter((d) => d.tenantScope === scope);
+    return res.json({ punches, devices });
+  });
+
+  // 8. REST: Bulk import validated attendance punches (attlog.dat / CSV / manual sync)
+  app.post("/api/zkteco/punches/import", (req, res) => {
+    const scope = sanitizeScope(req.body?.tenantScope);
+    const rawPunches = Array.isArray(req.body?.punches) ? req.body.punches.slice(0, 5000) : [];
+    if (rawPunches.length === 0) {
+      return res.status(400).json({ error: "No attendance records supplied." });
+    }
+
+    const sanitizedEntries: any[] = [];
+    for (const p of rawPunches) {
+      const bioId = sanitizeText(p?.biometricUserId, 32);
+      const rawTs = sanitizeText(p?.timestamp, 32).replace("T", " ");
+      if (!bioId || !isValidTimestamp(rawTs)) continue;
+      const normalizedTs = rawTs.length === 16 ? `${rawTs}:00` : rawTs;
+      const [datePart, timePart] = normalizedTs.split(" ");
+      sanitizedEntries.push({
+        id: sanitizeText(p?.id || `ZK-${crypto.randomBytes(5).toString("hex").toUpperCase()}`, 40),
+        tenantScope: scope,
+        deviceId: sanitizeText(p?.deviceId || "", 40) || undefined,
+        deviceSerial: sanitizeText(p?.deviceSerial || "IMPORT", 64).toUpperCase(),
+        deviceName: sanitizeText(p?.deviceName || "ZKTeco Device", 80),
+        biometricUserId: bioId,
+        employeeId: sanitizeText(p?.employeeId || "", 40) || undefined,
+        employeeName: sanitizeText(p?.employeeName || "", 80) || undefined,
+        timestamp: normalizedTs,
+        date: datePart,
+        time: (timePart || "00:00").slice(0, 5),
+        punchType: mapZKPunchType(p?.punchType),
+        verifyMode: mapZKVerifyMode(p?.verifyMode),
+        workCode: sanitizeText(p?.workCode || "", 16) || undefined,
+        source: sanitizeText(p?.source || "File Import", 24),
+      });
+    }
+
+    const result = ingestZKPunches(sanitizedEntries);
+    return res.json({ success: true, ...result, totalReceived: rawPunches.length });
   });
 
   // Vite Integration & Resource distribution

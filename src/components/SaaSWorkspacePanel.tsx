@@ -3,8 +3,16 @@ import {
   Sparkles, Globe, Shield, CreditCard, Users, Zap, Check, CheckCircle2, 
   HelpCircle, Trash2, Plus, ArrowUpRight, DollarSign, RefreshCw, Layers, 
   FileText, Activity, Server, Sliders, AlertCircle, X, Mail, Link, Building,
-  Edit, UserPlus, Copy, Phone
+  Edit, UserPlus, Copy, Phone, Building2, ToggleLeft, ToggleRight
 } from 'lucide-react';
+import { TenantWorkspace } from '../types';
+import {
+  createDefaultHeadOfficeBranch,
+  loadTenants,
+  saveTenants,
+} from '../utils/tenantStorage';
+
+export type { TenantWorkspace };
 
 export interface SaaSPlan {
   id: string;
@@ -17,22 +25,6 @@ export interface SaaSPlan {
   color: string;
   badge: string;
   features: string[];
-}
-
-export interface TenantWorkspace {
-  id: string;
-  name: string;
-  subdomain: string;
-  planId: string;
-  status: 'Active' | 'Suspended' | 'Trialing';
-  createdAt: string;
-  seatCount: number;
-  customDomain?: string;
-  clientContactName?: string;
-  clientPhone?: string;
-  clientOnboardEmail?: string;
-  adminPassword?: string;
-  domainProvider?: 'expertcrm.in' | 'expertaidtech.in' | 'custom';
 }
 
 export const SAAS_PLANS: SaaSPlan[] = [
@@ -102,6 +94,7 @@ interface SaaSWorkspacePanelProps {
   showToast: (msg: string, type?: 'success' | 'info' | 'warning') => void;
   openOnboarding?: boolean;
   onOnboardingOpened?: () => void;
+  onTenantsUpdated?: (tenants: TenantWorkspace[]) => void;
 }
 
 export default function SaaSWorkspacePanel({
@@ -111,17 +104,11 @@ export default function SaaSWorkspacePanel({
   activeWorkspace,
   showToast,
   openOnboarding,
-  onOnboardingOpened
+  onOnboardingOpened,
+  onTenantsUpdated
 }: SaaSWorkspacePanelProps) {
   // SaaS Storage
-  const [tenants, setTenants] = useState<TenantWorkspace[]>(() => {
-    const saved = localStorage.getItem('saas_tenants');
-    return saved ? JSON.parse(saved) : [
-      { id: 'ten-1', name: 'Expert CRM HQ', subdomain: 'expert', planId: 'enterprise', status: 'Active', createdAt: '2026-01-10', seatCount: 42, domainProvider: 'expertcrm.in', clientContactName: 'Super Admin Operational', clientOnboardEmail: 'expertaidtech@gmail.com', adminPassword: 'AdminSecureKey#1' },
-      { id: 'ten-2', name: 'Mehta Logistics', subdomain: 'mehtalog', planId: 'pro', status: 'Active', createdAt: '2026-03-15', seatCount: 8, domainProvider: 'expertaidtech.in', clientContactName: 'Rohan Mehta', clientOnboardEmail: 'rohan@mehtalogistics.in', adminPassword: 'MehtaLogSecure88' },
-      { id: 'ten-3', name: 'Indus Dynamics Trial', subdomain: 'indusdyn', planId: 'free', status: 'Trialing', createdAt: '2026-06-01', seatCount: 2, domainProvider: 'custom', customDomain: 'crm.indusdynamics.in', clientContactName: 'Nikhil Sen', clientOnboardEmail: 'nikhil@indusdynamics.in', adminPassword: 'IndusTrialPower99' }
-    ];
-  });
+  const [tenants, setTenants] = useState<TenantWorkspace[]>(() => loadTenants());
 
   const [simulatedUsage, setSimulatedUsage] = useState(() => ({
     apiCallsThisMonth: 3412,
@@ -144,6 +131,7 @@ export default function SaaSWorkspacePanel({
   const [newPassword, setNewPassword] = useState('');
   const [domainProvider, setDomainProvider] = useState<'expertcrm.in' | 'expertaidtech.in' | 'custom'>('expertcrm.in');
   const [customDomain, setCustomDomain] = useState('');
+  const [newAllowBranchCreation, setNewAllowBranchCreation] = useState<boolean>(true);
   const [editingTenant, setEditingTenant] = useState<TenantWorkspace | null>(null);
   const [recentOnboarded, setRecentOnboarded] = useState<TenantWorkspace | null>(null);
   const onboardingFormRef = useRef<HTMLFormElement | null>(null);
@@ -162,7 +150,20 @@ export default function SaaSWorkspacePanel({
 
   const persistTenants = (updated: TenantWorkspace[]) => {
     setTenants(updated);
-    localStorage.setItem('saas_tenants', JSON.stringify(updated));
+    saveTenants(updated);
+    onTenantsUpdated?.(updated);
+  };
+
+  const toggleTenantBranchCreation = (tenant: TenantWorkspace) => {
+    const nextAllow = !(tenant.allowBranchCreation !== false);
+    const updated = tenants.map((t) =>
+      t.id === tenant.id ? { ...t, allowBranchCreation: nextAllow } : t
+    );
+    persistTenants(updated);
+    showToast(
+      `Create Branch ${nextAllow ? 'enabled' : 'disabled'} for ${tenant.name}.`,
+      nextAllow ? 'success' : 'info'
+    );
   };
 
   const generateStrongPassword = () => {
@@ -193,20 +194,27 @@ export default function SaaSWorkspacePanel({
       return;
     }
 
-    const newTen: TenantWorkspace = {
-      id: `ten-${100 + tenants.length + 1}`,
+    const newId = `ten-${Date.now().toString().slice(-6)}`;
+    const todayDate = new Date().toISOString().split('T')[0];
+    const newTenBase: TenantWorkspace = {
+      id: newId,
       name: newTenantName.trim(),
       subdomain: cleanedSub,
       planId: newPlan,
       status: newStatus,
-      createdAt: new Date().toISOString().split('T')[0],
+      createdAt: todayDate,
       seatCount: 1,
       clientContactName: contactName.trim() || 'General Admin',
       clientPhone: clientPhone.trim() || undefined,
       clientOnboardEmail: onboardEmail.trim() || `${cleanedSub}@client.com`,
       adminPassword: newPassword.trim(),
       domainProvider: domainProvider,
-      customDomain: domainProvider === 'custom' ? (customDomain.trim() || `${cleanedSub}.custom-mapped.in`) : undefined
+      customDomain: domainProvider === 'custom' ? (customDomain.trim() || `${cleanedSub}.custom-mapped.in`) : undefined,
+      allowBranchCreation: newAllowBranchCreation,
+    };
+    const newTen: TenantWorkspace = {
+      ...newTenBase,
+      branches: [createDefaultHeadOfficeBranch(newTenBase)],
     };
 
     const updated = [...tenants, newTen];
@@ -221,6 +229,7 @@ export default function SaaSWorkspacePanel({
     setNewPassword('');
     setDomainProvider('expertcrm.in');
     setCustomDomain('');
+    setNewAllowBranchCreation(true);
     setIsAddingTenant(false);
 
     const configuredURL = newTen.domainProvider === 'custom' 
@@ -717,6 +726,37 @@ export default function SaaSWorkspacePanel({
                     ))}
                   </div>
                 </div>
+
+                <div className="flex items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200">
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-black text-[#082458] uppercase tracking-wider flex items-center gap-1.5">
+                      <Building2 className="w-3.5 h-3.5 text-[#0b74f0]" />
+                      Allow Create Branch (Multi-Branch)
+                    </span>
+                    <p className="text-[9.5px] text-slate-500 mt-0.5">
+                      Controls whether this client can create additional branches inside their portal.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setNewAllowBranchCreation((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[10px] font-bold transition cursor-pointer shrink-0 ${
+                      newAllowBranchCreation
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-rose-50 text-rose-700 border border-rose-200'
+                    }`}
+                  >
+                    {newAllowBranchCreation ? (
+                      <>
+                        <ToggleRight className="w-4 h-4" /> Enabled
+                      </>
+                    ) : (
+                      <>
+                        <ToggleLeft className="w-4 h-4" /> Disabled
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               <div className="flex gap-2 justify-end pt-2 border-t border-slate-200">
@@ -806,6 +846,10 @@ export default function SaaSWorkspacePanel({
                       <span className="bg-slate-100 text-slate-600 px-2 py-0.5 rounded-md font-bold">
                         SEATS: {t.seatCount} / {worksPlan.seatsLimit} Active
                       </span>
+                      <span className="bg-[#eef4fb] text-[#0b74f0] border border-[#0b74f0]/20 px-2 py-0.5 rounded-md font-bold inline-flex items-center gap-1">
+                        <Building2 className="w-2.5 h-2.5 shrink-0" />
+                        <span>BRANCHES: {t.branches?.length || 1}</span>
+                      </span>
                       <span className="bg-emerald-50 text-emerald-700 border border-emerald-200/65 font-bold px-2 py-0.5 rounded-md">
                         STATUS: {t.status}
                       </span>
@@ -815,6 +859,29 @@ export default function SaaSWorkspacePanel({
                           <span>PASS: {t.adminPassword}</span>
                         </span>
                       )}
+                    </div>
+
+                    {/* Super Admin Create Branch Enable/Disable Control */}
+                    <div className="pt-2 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleTenantBranchCreation(t)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10px] font-bold transition cursor-pointer ${
+                          t.allowBranchCreation !== false
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                            : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                        }`}
+                        title="Toggle client permission to create additional branches"
+                      >
+                        {t.allowBranchCreation !== false ? (
+                          <ToggleRight className="w-3.5 h-3.5" />
+                        ) : (
+                          <ToggleLeft className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          Create Branch: {t.allowBranchCreation !== false ? 'Enabled' : 'Disabled'}
+                        </span>
+                      </button>
                     </div>
                   </div>
 
@@ -1081,13 +1148,50 @@ export default function SaaSWorkspacePanel({
                   <select
                     value={editingTenant.status}
                     onChange={(e) => setEditingTenant({ ...editingTenant, status: e.target.value as any })}
-                    className="w-full text-xs p-2.5 bg-slate-50 border border-slate-250 rounded-xl focus:border-[#0b74f0] focus:outline-none focus:ring-1 focus:ring-[#0b74f0] font-bold text-[#082458]"
+                    className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:border-[#0b74f0] focus:outline-none focus:ring-1 focus:ring-[#0b74f0] font-bold text-[#082458]"
                   >
                     <option value="Active">Active</option>
                     <option value="Suspended">Suspended</option>
                     <option value="Trialing">Trialing</option>
                   </select>
                 </div>
+              </div>
+
+              {/* Multi-Branch Creation Toggle */}
+              <div className="flex items-center justify-between gap-3 bg-slate-50 p-3 rounded-2xl border border-slate-200">
+                <div>
+                  <span className="text-[10px] font-black text-[#082458] uppercase tracking-wider flex items-center gap-1.5">
+                    <Building2 className="w-3.5 h-3.5 text-[#0b74f0]" />
+                    Allow Branch Creation
+                  </span>
+                  <p className="text-[9.5px] text-slate-500 mt-0.5">
+                    Enable or disable the Create Branch option in this client&apos;s portal.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditingTenant({
+                      ...editingTenant,
+                      allowBranchCreation: !(editingTenant.allowBranchCreation !== false),
+                    })
+                  }
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[10px] font-bold transition cursor-pointer shrink-0 ${
+                    editingTenant.allowBranchCreation !== false
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-rose-50 text-rose-700 border border-rose-200'
+                  }`}
+                >
+                  {editingTenant.allowBranchCreation !== false ? (
+                    <>
+                      <ToggleRight className="w-4 h-4" /> Enabled
+                    </>
+                  ) : (
+                    <>
+                      <ToggleLeft className="w-4 h-4" /> Disabled
+                    </>
+                  )}
+                </button>
               </div>
 
               {/* Domain Provider and Mapping */}
